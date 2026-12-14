@@ -1,6 +1,7 @@
 <!-- LEDGER
 | 值 | 出处 | 公式 |
 | 12 | §4.1 | 600/50 |
+| 48 | §4.1 SFT-024 | 2048-2000 |
 -->
 <!DOCTYPE html>
 <html lang="zh-CN" data-source-version="doc-2026-11">
@@ -8,7 +9,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SFT Packing 与长上下文：三大隐蔽污染</title>
-<meta name="description" content="SFT Packing 精读：跨样本注意力偷看、position_ids 未归零、边界 shift 泄漏三大污染，槽位不等于有效监督量，以及长上下文外推陷阱与三要素自查代码。">
+<meta name="description" content="SFT Packing 精读：跨样本注意力偷看、position_ids 未归零、边界 shift 泄漏三大隐蔽污染，第四类结构破坏，槽位不等于有效监督量，以及长上下文外推陷阱与三要素自查代码。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -40,10 +41,17 @@ details.handcalc{margin-top:14px}
 .switch-row .hint{font-size:11px;color:var(--text-soft)}
 .verdict{font-size:13px;line-height:1.8;margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 8px 8px 0}
 .verdict.ok{border-left-color:var(--c3);background:var(--c3-soft)}
+.infer{display:inline-block;font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;line-height:1.4;padding:0 5px;margin:0 2px;border:1px solid var(--c2);border-radius:4px;color:var(--c2);background:var(--c2-soft);white-space:nowrap;vertical-align:1px}
+.demo-btn{font-family:inherit;font-size:12.5px;font-weight:600;color:var(--text);background:var(--bg-surface);border:1px solid var(--border-strong);border-radius:6px;padding:6px 12px;cursor:pointer}
+.demo-btn:hover{border-color:var(--accent);color:var(--accent)}
+.pos-line{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--text-soft);margin:2px 0 10px}
+.pos-line.bad{color:var(--accent);font-weight:600}
+.pos-line .k{font-family:Inter,"Noto Sans SC",sans-serif;font-size:11px;margin-right:6px}
 @media (max-width:520px){
   .sim{padding:18px}
   .flow .svg-small{font-size:10.5px}
 }
+.card .sub{font-family:inherit;font-size:13.5px;line-height:1.85;color:var(--text-muted)}
 </style>
 </head>
 <body>
@@ -54,8 +62,8 @@ details.handcalc{margin-top:14px}
     <div class="label">SFT Packing · 长上下文</div>
     <nav>
       <a href="#problem">问题</a>
-      <a href="#prior">四大惨案</a>
-      <a href="#polution">三大污染</a>
+      <a href="#prior">拼接陷阱</a>
+      <a href="#pollution">四类污染</a>
       <a href="#sim">污染演示</a>
       <a href="#arch">三要素</a>
       <a href="#results">自查指标</a>
@@ -90,7 +98,8 @@ details.handcalc{margin-top:14px}
     截断率高于 2%–5% 这一区间，就说明预算严重失配。
   </p>
   <p>
-    <strong>Packing 三大污染：</strong>① 普通 2D Causal Mask 下样本 B 能 attend 到样本 A 的问题和答案；② position_ids 不在样本边界归零，B 带着 500+ 的起始 RoPE 位置计算；③ 内部 shift 让 A 的最后一个 token 去预测 B 的第一个 token。
+    <strong>Packing 三大隐蔽污染：</strong>① 普通 2D Causal Mask 下样本 B 能 attend 到样本 A 的问题和答案；② position_ids 不在样本边界归零，B 带着 500+ 的起始 RoPE 位置计算；③ 内部 shift 让 A 的最后一个 token 去预测 B 的第一个 token。
+    此外还有第四类结构破坏：按固定长度硬切会把完整 JSON 或 Tool Call 劈成两半。
   </p>
   <p>
     <strong>三要素：</strong>整样本 Bin-Packing（不劈开单条样本）+ <code>flash_attn_varlen_func</code> 的 cu_seqlens 隔离 + 每条子样本 position_ids 从 0 开始 + 强制首 token label = −100。
@@ -133,7 +142,7 @@ details.handcalc{margin-top:14px}
   <div class="sec-head"><span class="sec-num">02</span><h2>预训练的拼接方式为什么不能照搬到 SFT</h2></div>
   <p class="sec-sub">读完这节你应该能说出拼接在两种场景下的语义差异。</p>
   <p>
-    预训练语料本身就是一条连续长流，按固定长度硬切不会破坏“预测下一个 token”的目标——文档之间本来就没有强边界。
+    预训练语料本身就是一条连续长流，按固定长度硬切不会破坏“预测下一个 token”的目标；文档之间的边界不会被额外标记为样本边界<span class="infer">推断</span>（依据：§4.2 只说明预训练可把语料拼成连续长流硬切）。
     但 SFT 每条指令都是独立样本：有自己的 system prompt、自己的对话结构、自己的 EOS。
   </p>
   <p>
@@ -147,8 +156,8 @@ details.handcalc{margin-top:14px}
   </p>
 </section>
 
-<section class="block" id="polution">
-  <div class="sec-head"><span class="sec-num">03</span><h2>三大隐蔽污染：偷看、错位、泄漏</h2></div>
+<section class="block" id="pollution">
+  <div class="sec-head"><span class="sec-num">03</span><h2>三大隐蔽污染 + 第四类结构破坏</h2></div>
   <p class="sec-sub">读完这节你应该能分别指出每种污染的触发条件与现象。</p>
   <div class="card">
     <div class="card-head"><span class="pill p1">污染一</span><h4>跨样本 Attention 偷看</h4></div>
@@ -175,10 +184,14 @@ details.handcalc{margin-top:14px}
       这是最隐蔽的深坑：注意力隔离与位置归零都做对了，梯度仍然跨样本。
     </div>
   </div>
-  <p>
-    还有第四类：<strong>暴力流式切分破坏结构</strong>。不是“装箱”，而是“切流”，一条完整 JSON 被劈成两半。
-    这类问题排查时看起来像 Packing 的锅，根因其实是没做整样本装箱。
-  </p>
+  <div class="card">
+    <div class="card-head"><span class="pill pa">污染四</span><h4>暴力流式切分破坏结构</h4></div>
+    <div class="sub">
+      这不是“装箱”，而是“切流”：像预训练那样每满 4096 Token 硬切一刀，一条完整 JSON 或 Tool Call 被劈成两半，
+      前一半落在本条 pack，后一半落在下一条且丢失 Prompt 上下文。
+      排查时它看起来像 Packing 的锅，根因其实是没做整样本装箱——先确认样本边界，再谈隔离、位置与标签。
+    </div>
+  </div>
 </section>
 
 <section class="block" id="sim">
@@ -200,8 +213,13 @@ details.handcalc{margin-top:14px}
       <label for="swLabel">首 token label = −100</label>
       <span class="hint">关：B 的首 token 参与监督</span>
     </div>
+    <div class="switch-row">
+      <button type="button" id="demoBtn" class="demo-btn">一键演示三处污染</button>
+      <span class="hint">三个开关全关；再点一次恢复</span>
+    </div>
     <div class="tok-strip" id="stripA"></div>
     <div class="tok-strip" id="stripB"></div>
+    <div class="pos-line" id="posLine"></div>
     <div class="verdict" id="verdict"></div>
     <p class="sim-note">
       示意用 4+4 个 token 的 pack：A = [A0..A3]，B = [B0..B3]。红色表示样本 B 的 token 能看到 A 的内容，或被 A 的末 token 预测。
@@ -213,6 +231,13 @@ details.handcalc{margin-top:14px}
         <p>① <code>cu_seqlens = [0, lenA, lenA+lenB]</code>，传给 <code>flash_attn_varlen_func</code>；或构造 4D Block-Diagonal Mask。</p>
         <p>② 每条子样本 <code>position_ids = range(len(ids))</code>，从 0 重新开始。</p>
         <p>③ 每条子样本 <code>labels[0] = -100</code>，从根源切断上一条样本末 token 对下一条首 token 的预测。</p>
+        <p><strong>逐位对账（与上面交互一致）：</strong></p>
+        <ul>
+          <li>三开：B0 的 label = −100，B 的 <code>position_ids</code> = [0,1,2,3]，四个 B token 都不标红。</li>
+          <li>只关 label：B0 标红且显示 <code>y_B0</code>；A3 的 logits 经 shift 预测 B0，梯度跨样本。B1–B3 仍只看到 B 的前缀。</li>
+          <li>只关 mask：B0–B3 全部标红，B 的每个 token 都能 attend 到 A 的 4 个 token；position 归零与 B0 的 −100 只修位置和梯度，挡不住注意力。</li>
+          <li>只关 position：B0–B3 不标红，但 <code>position_ids</code> 显示 [0,1,2,3,4,5,6,7]，B0 的起始 RoPE 位置是 4 而不是 0。</li>
+        </ul>
         <p>校验：固定 B，替换 A，比较 B 的 logits。BF16 容差约 1e-2，FP32 应小于 1e-5；若把 A 换成随机噪声后 B 的 logits 变了，就 100% 存在污染或位置错位。</p>
       </div>
     </details>
@@ -285,7 +310,7 @@ details.handcalc{margin-top:14px}
       <tbody>
         <tr><td>total_slots</td><td>总槽位：Padding + Prompt + 图像 + 回答</td><td>只报这个数没有可比性</td></tr>
         <tr><td>nonpad_tokens</td><td>去掉 Padding 后的真实 token 数</td><td>与 total_slots 差距过大说明 padding 浪费</td></tr>
-        <tr><td>supervised_tokens</td><td>真正算 Loss 的 Assistant token 数</td><td>这是唯一可比的监督预算</td></tr>
+        <tr><td>supervised_tokens</td><td>真正算 Loss 的 Assistant token 数</td><td>最直接对齐训练目标的监督预算</td></tr>
         <tr><td>答案截断比例</td><td>原始回答末尾 EOS 被砍掉的样本占比</td><td>高于 2%–5% 说明预算严重失配</td></tr>
       </tbody>
     </table>
@@ -308,13 +333,13 @@ details.handcalc{margin-top:14px}
   <div class="sec-head"><span class="sec-num">07</span><h2>边界：Packing 不是免费的，长上下文也不是改配置</h2></div>
   <p class="sec-sub">读完这节你应该知道什么时候不该开 Packing、什么时候该怀疑外推而不是 Packing。</p>
   <ul>
-    <li><strong>Packing 的收益依赖样本长度分布。</strong>样本都很长、pack 装不下几条时，装箱带来的 padding 节省有限，反而增加实现复杂度与踩坑面。先算清楚 padding 占比再决定。</li>
+    <li><strong>Packing 的收益依赖样本长度分布<span class="infer">推断</span>（依据：§8.3 SFT-064 指出，Packing 若只提升 Padding/Prompt 槽位，有效监督 Token/s 可能不升反降）。</strong>样本都很长、pack 装不下几条时，装箱带来的 padding 节省有限，反而增加实现复杂度与踩坑面。先算清楚 padding 占比再决定。</li>
     <li><strong>长上下文能力不是改 max_position_embeddings。</strong>把配置里的位置上限改大，不代表模型学会了长距离依赖。若训练数据 95% 都在 2K 以内，或 SFT 的 rope_theta / YaRN / NTK 参数与基座预训练、推理引擎不一致，长距离上的高频旋转角完全失真——现象是短题正常、16K+ 真实长文档答非所问，甚至短题准确率反而下跌。</li>
     <li><strong>长上下文应优先在 CPT 阶段完成。</strong>配合足够真实长文本与渐进式 RoPE 扩频（ABF 调大 rope_theta 或 YaRN），SFT 阶段保持一定比例真实长指令数据，并用 NIAH、长文推理与短题回归集联合验收。</li>
     <li><strong>自查要先排除工程 bug，再做数据消融。</strong>用 4–8 条固定样本做过拟合测试，2 分钟判断工程链路有没有 bug；确认无误后再做单变量消融，切忌一次同时改数据、模板、LR 和 Packing。</li>
   </ul>
   <p>
-    一句话收束：Packing 是一个用“实现正确性”换“吞吐”的交易。三要素做全，它是纯收益；缺任何一条，它就在悄悄改变训练分布，
+    一句话收束：Packing 是一个用“实现正确性”换“吞吐”的交易。三要素做全，语义上不再引入污染；吞吐收益取决于 padding 占比；缺任何一条，它就在悄悄改变训练分布，
     而且不会在 loss 曲线上报警。
   </p>
 </section>
@@ -337,8 +362,10 @@ details.handcalc{margin-top:14px}
   var swLabel = document.getElementById('swLabel');
   var stripA = document.getElementById('stripA');
   var stripB = document.getElementById('stripB');
+  var posLine = document.getElementById('posLine');
+  var demoBtn = document.getElementById('demoBtn');
   var verdict = document.getElementById('verdict');
-  if (!swMask || !swPos || !swLabel || !stripA || !stripB || !verdict) return;
+  if (!swMask || !swPos || !swLabel || !stripA || !stripB || !posLine || !verdict) return;
 
   var A = ['A0', 'A1', 'A2', 'A3'];
   var B = ['B0', 'B1', 'B2', 'B3'];
@@ -354,9 +381,15 @@ details.handcalc{margin-top:14px}
 
     stripB.innerHTML = B.map(function (t, i) {
       var cls = 'tok b';
-      if (!mask) cls += ' leak';
+      if (!mask || (!lbl && i === 0)) cls += ' leak';
       return '<span class="' + cls + '">' + t + (i === 0 ? ' · ' + (lbl ? '−100' : 'y_B0') : '') + '</span>';
     }).join('');
+
+    posLine.className = 'pos-line' + (pos ? '' : ' bad');
+    posLine.innerHTML = '<span class="k">position_ids</span>[' +
+      (pos ? '0, 1, 2, 3, 0, 1, 2, 3' : '0, 1, 2, 3, 4, 5, 6, 7') + ']';
+
+    if (demoBtn) demoBtn.textContent = (mask && pos && lbl) ? '一键演示三处污染' : '恢复三要素';
 
     var problems = [];
     if (!mask) problems.push('样本 B 的每个 token 都能 attend 到 A 的 4 个 token（跨样本偷看）');
@@ -375,6 +408,15 @@ details.handcalc{margin-top:14px}
   [swMask, swPos, swLabel].forEach(function (el) {
     el.addEventListener('change', render);
   });
+  if (demoBtn) {
+    demoBtn.addEventListener('click', function () {
+      var allOn = swMask.checked && swPos.checked && swLabel.checked;
+      swMask.checked = !allOn;
+      swPos.checked = !allOn;
+      swLabel.checked = !allOn;
+      render();
+    });
+  }
   swMask.checked = true;
   swPos.checked = true;
   swLabel.checked = true;

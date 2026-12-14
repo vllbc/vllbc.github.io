@@ -1,7 +1,9 @@
 <!-- LEDGER
 | 值 | 出处 | 公式 |
-| 1.284 | §公式4 | 2.718281828**0.25 |
-| 1.35 | §三段拆解 | 2.718281828**0.3 |
+| 1.284 | §公式4 | 1+0.25+0.25*0.25/2+0.25*0.25*0.25/6+0.25*0.25*0.25*0.25/24+0.25*0.25*0.25*0.25*0.25/120 |
+| 1.35 | §三段拆解 | 1+0.3+0.3*0.3/2+0.3*0.3*0.3/6+0.3*0.3*0.3*0.3/24+0.3*0.3*0.3*0.3*0.3/120 |
+| 1.49 | §三段拆解 · 默认读数 | 1+0.4+0.4*0.4/2+0.4*0.4*0.4/6+0.4*0.4*0.4*0.4/24+0.4*0.4*0.4*0.4*0.4/120+0.4*0.4*0.4*0.4*0.4*0.4/720 |
+| 1.105 | §三段拆解 · 手算第二组 | 1+0.1+0.1*0.1/2+0.1*0.1*0.1/6+0.1*0.1*0.1*0.1/24 |
 | 0.04 | §公式11 | 0.2*0.2 |
 -->
 <!DOCTYPE html>
@@ -40,12 +42,15 @@ details.handcalc{margin-top:14px}
 .readout-box .r-k{font-size:11px;color:var(--text-soft)}
 .readout-box .r-v{font-family:"JetBrains Mono",monospace;font-size:19px;font-weight:700;color:var(--text);margin-top:2px}
 .readout-box .r-v.hot{color:var(--accent)}
+.readout-box .r-v.cold{color:var(--c1)}
+.sub-h{font-size:14px;font-weight:700;color:var(--text);margin:26px 0 10px}
 .verdict{font-size:13px;line-height:1.8;margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 8px 8px 0}
 @media (max-width:520px){
   .sim{padding:18px}
   .calc-row{grid-template-columns:100px 1fr 52px}
   .flow .svg-small{font-size:10.5px}
 }
+.card .sub{font-family:inherit;font-size:13.5px;line-height:1.85;color:var(--text-muted)}
 </style>
 </head>
 <body>
@@ -110,7 +115,7 @@ details.handcalc{margin-top:14px}
     </div>
     <div class="metric">
       <div class="v" data-src="§投机解码">100<small>%</small></div>
-      <div class="k">Top-1 drafter 误读 raw 概率后 A 的实际占比；正确实现应为 59.808%</div>
+      <div class="k">Top-1 drafter 误读 raw 概率后 A 的实际占比；正确实现约 59.808%（模拟值，标准误 0.00155）</div>
     </div>
   </div>
 </div>
@@ -202,6 +207,21 @@ details.handcalc{margin-top:14px}
       最阴险的是漏掉的 token 完全合法，程序不报任何错，常规词表检查抓不到。
     </div>
   </div>
+  <h4 class="sub-h">补充：R2 与 R3 约束的不是同一段差异</h4>
+  <p>
+    MoE 路由一旦分叉，后续整条计算函数都换了。Routing Replay 记录每层每个 token 的 expert 编号供后续沿用，但记录谁、约束哪一段，决定了它能修什么、不能修什么：
+  </p>
+  <div class="tbl-cap">表 2：R2 与 R3 的记录对象、约束范围与局限（§MoE 蝴蝶效应）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>方法</th><th>记录谁的 expert 编号</th><th>约束哪一段差异</th><th>核心局限</th></tr></thead>
+      <tbody>
+        <tr><td>R2（Vanilla Routing Replay）</td><td>Trainer 更新前重算 old log-prob 时选中的 expert</td><td>约束 <code>π_θ / π_old</code>（同一引擎更新前后）因路由变动带来的抖动</td><td>若初始未更新时 Trainer 与 Generator 就选了不同 expert，R2 无法消除两端初始分歧</td></tr>
+        <tr><td>R3（Rollout Routing Replay）</td><td>Generator 实际生成 rollout 时选中的 expert</td><td>直接针对 Trainer 与 Generator 之间的路由差异，重算 old 与后续更新都沿用</td><td>编号相同不代表混合权重与内部计算相同，不保证 log-prob 相等；强制用生成端路由会改变 Trainer 原有策略</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="sim-note">R2/R3 只约束路由选择，不约束算子、精度与缓存路径。排查时适合当对照，长期训练需评估对优化目标的影响（§MoE 蝴蝶效应）。</p>
 </section>
 
 <section class="block" id="zero">
@@ -239,12 +259,13 @@ details.handcalc{margin-top:14px}
     </div>
     <div class="verdict" id="verdict"></div>
     <p class="sim-note">
-      默认值取自文档示例（−1.6 / −1.7 / −2.0）。判据阈值按 ε = 0.2 的 clip 上界 1.2 计算，仅作示意；实际是否被截断还要乘 advantage 符号。
+      默认值取自文档示例（−1.6 / −1.7 / −2.0）。判据阈值按 ε = 0.2 的 clip 边界 0.8 / 1.2 计算，仅作示意；是否真被截断还要乘 advantage 符号——本模拟只标出 ratio 落在哪一侧。
     </p>
     <details class="handcalc">
       <summary>手算：为什么只修一段不够</summary>
       <div class="details-body">
-        <p>总差 0.4 = 0.1 + 0.3。把第一段修成 0，剩下 0.3 对应 <code>e^0.3 ≈ 1.35 &gt; 1.2</code>，好动作照样在更新前被 clip。</p>
+        <p>默认组：<code>ℓ_train = −1.6、ℓ_prefill = −1.7、ℓ_decode = −2.0</code>，总差 0.4 = 0.1 + 0.3。把 <code>ℓ_train</code> 调到 −1.7（第一段归零），总差剩 0.3，对应 <code>e^0.3 ≈ 1.35 &gt; 1.2</code>，好动作照样在更新前被 clip。</p>
+        <p>第二组：<code>ℓ_train = −1.6、ℓ_prefill = −1.6、ℓ_decode = −1.7</code>，总差 0.1 = 0 + 0.1，对应 <code>e^0.1 ≈ 1.105</code>（读数保留两位显示 1.11）<code>&lt; 1.2</code>，落在未截断区间。把三个滑块拖到这三个值，读数应与这里一致。</p>
         <p><code>k_3</code> 不能分段相加：<code>k_3(0.4) ≈ 0.0918</code>，而 <code>k_3(0.1) + k_3(0.3) ≈ 0.0550</code>。只有逐 token 的 log-prob 差值可直接相加。</p>
         <p>第二段拆出的 KL 也不等于两个非负 KL 之和：第二项仍是按 Decode 样本求期望，可能为负。</p>
       </div>
@@ -284,12 +305,12 @@ details.handcalc{margin-top:14px}
       <text class="svg-label" x="760" y="79" text-anchor="middle">Generator Decode 日志</text>
       <text class="svg-mono" x="760" y="97" text-anchor="middle">ℓ_decode（实际采样时）</text>
 
-      <path class="svg-arrow" d="M240 84 L320 84"/>
-      <path class="svg-arrow-head" d="M326 84 L317 79 L317 89 Z"/>
+      <path class="svg-arrow" d="M240 84 L344 84"/>
+      <path class="svg-arrow-head" d="M350 84 L341 79 L341 89 Z"/>
       <text class="svg-small" x="283" y="76" text-anchor="middle">ρ₁</text>
 
-      <path class="svg-arrow" d="M550 84 L630 84"/>
-      <path class="svg-arrow-head" d="M636 84 L627 79 L627 89 Z"/>
+      <path class="svg-arrow" d="M550 84 L654 84"/>
+      <path class="svg-arrow-head" d="M660 84 L651 79 L651 89 Z"/>
       <text class="svg-small" x="593" y="76" text-anchor="middle">ρ₂</text>
 
       <path class="svg-arrow" d="M450 140 L450 170"/>
@@ -336,13 +357,13 @@ details.handcalc{margin-top:14px}
   <p class="sec-sub">读完这节你应该知道为什么“平均 KL 正常”不能作为验收依据。</p>
 
   <h4 class="sub-h">案例一：同一个均值，两种截然不同的故障</h4>
-  <div class="tbl-cap">表 2：场景 A 与场景 B 的监控统计量（§公式11）</div>
+  <div class="tbl-cap">表 3：场景 A 与场景 B 的监控统计量（§公式11）</div>
   <div class="tbl-scroll">
     <table>
       <thead><tr><th>统计量</th><th>场景 A：一万 token 全体偏移 0.2</th><th>场景 B：单个 token 偏移 −20</th></tr></thead>
       <tbody>
         <tr><td>mean(ρ²)</td><td>0.04</td><td>0.04（完全相同）</td></tr>
-        <tr><td>max |ρ|</td><td>0.2</td><td>20，相差近 9 个数量级</td></tr>
+        <tr><td>max |ρ|</td><td>0.2</td><td>20；对应 ratio ≈ 2.06×10⁻⁹，与场景 A 的 ratio 相差近 9 个数量级</td></tr>
         <tr><td>p99</td><td>0.2</td><td>0，连 p99 都被瞒过</td></tr>
         <tr><td>差异非零 token 数</td><td>10000</td><td>1</td></tr>
         <tr><td>优先排查方向</td><td>所有请求共用的全局执行配置</td><td>导出该 rollout，沿序列追首次分歧</td></tr>
@@ -442,16 +463,20 @@ details.handcalc{margin-top:14px}
     rho2Out.textContent = sign(r2);
     var ratio = Math.exp(rho);
     ratioOut.textContent = ratio.toFixed(2);
-    ratioOut.className = 'r-v' + (ratio > 1.2 ? ' hot' : '');
+    ratioOut.className = 'r-v' + (ratio > 1.2 ? ' hot' : (ratio < 0.8 ? ' cold' : ''));
 
     if (Math.abs(rho) < 1e-9) {
       verdict.textContent = '总差异为 0：这条 token 在零差异意义下通过。但注意——评分相等不代表采样分布正确。';
     } else if (Math.abs(r1) < 1e-9) {
+      var rest = Math.exp(r2);
       verdict.innerHTML = '第一段已归零，剩下的 <strong>' + sign(r2) + '</strong> 仍对应 ratio <strong>' +
-        Math.exp(r2).toFixed(2) + '</strong>' + (Math.exp(r2) > 1.2 ? ' &gt; 1.2：好动作照样在更新前被 clip。' : '，未越过 1.2。');
+        rest.toFixed(2) + '</strong>' + (rest > 1.2 ? ' &gt; 1.2：好动作照样在更新前被 clip。' :
+          (rest < 0.8 ? ' &lt; 0.8：差动作同样会被下界 clip。' : '，落在 [0.8, 1.2] 内。'));
     } else {
       verdict.innerHTML = '两段都有差异：<strong>' + sign(r1) + '</strong>（Trainer↔Prefill）与 <strong>' + sign(r2) +
-        '</strong>（Prefill↔Decode）。修完一段必须回来重测另一段。';
+        '</strong>（Prefill↔Decode）。修完一段必须回来重测另一段。总 ratio <strong>' + ratio.toFixed(2) +
+        '</strong>' + (ratio > 1.2 ? ' 越过 1.2 上界（A&gt;0 时梯度被 clip）' :
+          (ratio < 0.8 ? ' 低于 0.8 下界（A&lt;0 时梯度被 clip）' : ' 落在 [0.8, 1.2] 内')) + '。';
     }
   }
 

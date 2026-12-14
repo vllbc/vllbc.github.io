@@ -1,14 +1,16 @@
 <!-- LEDGER
 | 值 | 出处 | 公式 |
-| 6.25 | §8.2 | 16/256*100 |
+| 1.77 | §5A.7 | 203/115 |
+| 2.15 | §5A.7 | 222/103 |
+| 16.8 | §5A.7 | 12893/766 |
 -->
 <!DOCTYPE html>
 <html lang="zh-CN" data-source-version="doc-2026-12">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coding Agent Memory：五类记忆与两条流水线</title>
-<meta name="description" content="Coding Agent 记忆机制精读：工作记忆、指令记忆、语义记忆、情节记忆、程序性记忆五类边界，Claude Code 在线笔记与 Codex 异步两阶段蒸馏的架构差异，写入门控、分层披露与安全边界。">
+<title>Coding Agent Memory：五类记忆与两种本地形态</title>
+<meta name="description" content="Coding Agent 记忆机制精读：工作记忆、指令记忆、语义记忆、情节记忆、程序性记忆五类边界，Claude Code 本地在线笔记与 Codex 异步两阶段蒸馏的形态差异，Anthropic 四层记忆与 Dreaming 的位置，写入门控、分层披露与安全边界。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -16,6 +18,7 @@
 <style>
 code{overflow-wrap:anywhere}
 .sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+.sub-h{font-size:14px;font-weight:700;color:var(--text);margin:24px 0 10px;letter-spacing:.01em}
 details.handcalc{margin-top:14px}
 .flow text{font-family:Inter,"Noto Sans SC",sans-serif}
 .flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
@@ -30,6 +33,7 @@ details.handcalc{margin-top:14px}
 .flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10px;font-weight:600}
 .flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.2;fill:none}
 .flow .svg-arrow-head{fill:var(--text-soft)}
+.flow .svg-dash{stroke:var(--c2);stroke-width:1.2;fill:none;stroke-dasharray:4 3}
 .case-btn{display:block;width:100%;text-align:left;padding:10px 14px;margin:8px 0;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);color:var(--text);font-size:12.5px;line-height:1.6;cursor:pointer;font-family:inherit}
 .case-btn:hover{border-color:var(--border-strong)}
 .case-btn.active{border-color:var(--accent);background:var(--accent-soft)}
@@ -37,15 +41,16 @@ details.handcalc{margin-top:14px}
 .gate-step:last-child{border-bottom:0}
 .gate-q{color:var(--text-soft);min-width:180px;font-size:11.5px}
 .gate-a{color:var(--text)}
-.gate-a.yes{color:var(--c3);font-weight:600}
-.gate-a.no{color:var(--accent);font-weight:600}
-.verdict{font-size:13px;line-height:1.8;margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 8px 8px 0}
-.verdict.ok{border-left-color:var(--c3);background:var(--c3-soft)}
+.gate-a.yes{color:var(--text);font-weight:600}
+.gate-a.no{color:var(--text);font-weight:600}
+.verdict{font-size:13px;line-height:1.8;margin-top:10px;padding:10px 12px;border-left:3px solid var(--c2);background:var(--c2-soft);border-radius:0 8px 8px 0}
+.verdict.ok{border-left-color:var(--c1);background:var(--c1-soft)}
 @media (max-width:520px){
   .sim{padding:18px}
   .gate-q{min-width:120px}
   .flow .svg-small{font-size:10px}
 }
+.card .sub{font-family:inherit;font-size:13.5px;line-height:1.85;color:var(--text-muted)}
 </style>
 </head>
 <body>
@@ -53,14 +58,14 @@ details.handcalc{margin-top:14px}
 <div class="topbar">
   <div class="topbar-in">
     <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
-    <div class="label">Agent Memory · 五类与两条流水线</div>
+    <div class="label">Agent Memory · 五类与两种本地形态</div>
     <nav>
       <a href="#problem">三者混淆</a>
       <a href="#prior">五类记忆</a>
-      <a href="#method">两条路线</a>
+      <a href="#method">两种形态</a>
       <a href="#gate">写入门控</a>
       <a href="#arch">架构对比</a>
-      <a href="#results">参数与默认值</a>
+      <a href="#results">效果与参数</a>
       <a href="#limits">边界</a>
     </nav>
   </div>
@@ -70,13 +75,14 @@ details.handcalc{margin-top:14px}
 
 <header class="hero">
   <span class="tag"><span class="dot"></span>Coding Agent · Memory · 上下文工程</span>
-  <h1>Coding Agent Memory：五类记忆，两条完全不同的流水线</h1>
+  <h1>Coding Agent Memory：五类记忆，两种本地 CLI 形态</h1>
   <p class="hero-sub">
     Coding Agent 的记忆主要是外部、非参数化的上下文持久化、写入门控与按需渐进召回，不是每轮修改模型权重。
-    Claude Code 走的是在线自维护的“项目笔记 + 目录”，Codex 走的是异步两阶段蒸馏 + Git Diff 增量整合。两者都靠分层披露控制启动成本，但开关默认值、写入时机与整合机制完全不同。
+    本页只比较两者<strong>本地 CLI 的默认形态</strong>：Claude Code 是在线自维护的「项目笔记 + 目录」，Codex 是异步两阶段蒸馏 + Git Diff 增量整合。
+    这绝不代表 Claude 生态没有后台离线记忆——Anthropic 的四层记忆与 Dreaming 放在 §06 单独展开。
   </p>
   <div class="meta">
-    <span>Coding Agent · 2026-11</span>
+    <span>Coding Agent · 2026-12</span>
     <a href="https://www.anthropic.com/research/components-of-agent-memory" target="_blank" rel="noopener">The components of agent memory ↗</a>
   </div>
 </header>
@@ -92,8 +98,8 @@ details.handcalc{margin-top:14px}
     Episodic（某次任务的原始轨迹与摘要）、Procedural（可复用的 skill / checklist / 脚本）。每类的载体、生命周期与读取时机都不同。
   </p>
   <p>
-    <strong>两条路线：</strong>Claude Code 在会话进行中由模型自主读写 <code>MEMORY.md</code> 索引与 topic files，启动只加载索引前 200 行或 25 KB；
-    Codex 则等会话冷却 6 小时后，Phase 1 逐条 rollout 提取、Phase 2 用全局锁 + Git-style diff 整合，本地默认关闭。
+    <strong>两种本地形态：</strong>Claude Code 本地 CLI 在会话进行中由模型自主读写 <code>MEMORY.md</code> 索引与 topic files，启动只加载索引前 200 行或 25 KB；
+    Codex 本地 CLI 则等会话冷却 6 小时后，Phase 1 逐条 rollout 提取、Phase 2 用全局锁 + Git-style diff 整合，本地默认关闭。
   </p>
   <p>
     <strong>最重要的两条纪律：</strong>写入门控（No-op Gate）与检索同等重要——没价值的经历不保存，否则垃圾日志毒害未来推理；
@@ -163,14 +169,14 @@ details.handcalc{margin-top:14px}
 </section>
 
 <section class="block" id="method">
-  <div class="sec-head"><span class="sec-num">03</span><h2>两条路线：在线笔记 vs 异步蒸馏</h2></div>
+  <div class="sec-head"><span class="sec-num">03</span><h2>两种本地形态：在线笔记 vs 异步蒸馏</h2></div>
   <p class="sec-sub">读完这节你应该能说清两者在写入时机、整合方式与默认开关上的差异。</p>
 
   <div class="card">
     <div class="card-head"><span class="pill p1">Claude Code</span><h4>项目笔记 + 目录，在线自维护</h4></div>
     <div class="sub">
       会话进行期间，模型可以读写 <code>~/.claude/projects/&lt;project&gt;/memory/</code> 下的文件：<code>MEMORY.md</code> 是索引，
-      每个 topic file 带 YAML frontmatter 的 <code>type</code>（user / feedback / project / reference）。
+      每个 topic file <strong>可</strong>在 YAML frontmatter 中标注 <code>type</code>（user / feedback / project / reference 为示例值，非固定 schema）。
       启动时只自动加载索引前 200 行或前 25 KB，topic 细节由模型在需要时用常规文件工具读取。
       同一 git repo 的 worktree 与子目录共享记忆目录；未配置同步时这是机器本地的记忆。
     </div>
@@ -188,7 +194,7 @@ details.handcalc{margin-top:14px}
 
   <p>
     两者最本质的差异是<strong>写入时机</strong>：Claude Code 在会话中即时写，Codex 等会话冷却后再提取。
-    Codex 的 6 小时 Idle Window 解决的是一个具体问题——一次任务结束前可能还有用户纠正，立即保存会把半成品固化成长期记忆。
+    Codex 的 6 小时 Idle Window 解决的是一个具体问题——一次任务结束前可能还有用户纠正，立即保存会把半成品固化成长期记忆（原文把这层动机标为「合理抽象」）。
   </p>
   <p>
     第二个差异是<strong>整合粒度</strong>：Claude Code 由模型自主维护索引，没有公开的确定性排序公式；
@@ -198,7 +204,7 @@ details.handcalc{margin-top:14px}
 </section>
 
 <section class="block" id="gate">
-  <div class="sec-head"><span class="sec-num">04</span><h2>写入门控：四条候选事实，四种结局</h2></div>
+  <div class="sec-head"><span class="sec-num">04</span><h2>写入门控：四条候选事实，四次判断</h2></div>
   <p class="sec-sub">读完这节你应该能在 30 秒内判断一条信息该不该写进记忆。</p>
   <div class="sim">
     <div id="caseList"></div>
@@ -209,7 +215,7 @@ details.handcalc{margin-top:14px}
       type 分类（user / feedback / project / reference）为 Claude Code 公开的 frontmatter 类别。
     </p>
     <details class="handcalc">
-      <summary>四步门控的原始顺序</summary>
+      <summary>四步门控顺序（页面抽象）</summary>
       <div class="details-body">
         <p>① 未来会改变 Agent 行为吗？否 → 不写。</p>
         <p>② CLAUDE.md / AGENTS.md 已包含了吗？是 → 不重复写。</p>
@@ -230,36 +236,53 @@ details.handcalc{margin-top:14px}
       <text class="svg-title" x="230" y="36" text-anchor="middle">Claude Code：在线自维护</text>
       <text class="svg-title" x="670" y="36" text-anchor="middle">Codex：异步两阶段</text>
 
-      <rect class="svg-box-c1" x="30" y="52" width="180" height="50" rx="7"/>
-      <text class="svg-label" x="120" y="73" text-anchor="middle">当前会话</text>
-      <text class="svg-small" x="120" y="90" text-anchor="middle">Context Builder 组装</text>
+      <rect class="svg-box-c1" x="30" y="52" width="110" height="44" rx="7"/>
+      <text class="svg-label" x="85" y="71" text-anchor="middle">当前任务</text>
+      <text class="svg-small" x="85" y="86" text-anchor="middle">本轮输入</text>
 
-      <rect class="svg-box" x="240" y="52" width="180" height="50" rx="7"/>
-      <text class="svg-label" x="330" y="73" text-anchor="middle">CLAUDE.md / Rules</text>
-      <text class="svg-small" x="330" y="90" text-anchor="middle">人工编写，每次加载</text>
+      <rect class="svg-box" x="150" y="52" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="215" y="71" text-anchor="middle">CLAUDE.md / Rules</text>
+      <text class="svg-small" x="215" y="86" text-anchor="middle">人工编写，每次加载</text>
 
-      <rect class="svg-box-accent" x="30" y="130" width="390" height="58" rx="7"/>
-      <text class="svg-label" x="225" y="152" text-anchor="middle">MEMORY.md 索引（前 200 行 / 25 KB）</text>
-      <text class="svg-small" x="225" y="172" text-anchor="middle">启动只装目录；topic files 按需用文件工具读取</text>
+      <rect class="svg-box-accent" x="290" y="52" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="355" y="71" text-anchor="middle">MEMORY.md 索引</text>
+      <text class="svg-small" x="355" y="86" text-anchor="middle">前 200 行 / 25 KB</text>
 
-      <path class="svg-arrow" d="M120 102 L120 124"/>
-      <path class="svg-arrow-head" d="M120 130 L115 121 L125 121 Z"/>
-      <path class="svg-arrow" d="M330 102 L330 124"/>
-      <path class="svg-arrow-head" d="M330 130 L325 121 L335 121 Z"/>
+      <path class="svg-arrow" d="M85 96 L85 114"/>
+      <path class="svg-arrow-head" d="M85 120 L80 111 L90 111 Z"/>
+      <path class="svg-arrow" d="M215 96 L215 114"/>
+      <path class="svg-arrow-head" d="M215 120 L210 111 L220 111 Z"/>
+      <path class="svg-arrow" d="M355 96 L355 114"/>
+      <path class="svg-arrow-head" d="M355 120 L350 111 L360 111 Z"/>
 
-      <path class="svg-arrow" d="M225 188 L225 214"/>
-      <path class="svg-arrow-head" d="M225 220 L220 211 L230 211 Z"/>
+      <rect class="svg-box" x="30" y="120" width="390" height="46" rx="7"/>
+      <text class="svg-label" x="225" y="139" text-anchor="middle">Context Builder：三路汇入</text>
+      <text class="svg-small" x="225" y="155" text-anchor="middle">当前任务 + 指令 + 记忆索引，组装成启动上下文</text>
 
-      <rect class="svg-box" x="30" y="220" width="390" height="52" rx="7"/>
-      <text class="svg-label" x="225" y="242" text-anchor="middle">会话中：模型自主读写 topic files</text>
-      <text class="svg-small" x="225" y="260" text-anchor="middle">type: user / feedback / project / reference</text>
+      <path class="svg-arrow" d="M225 166 L225 190"/>
+      <path class="svg-arrow-head" d="M225 196 L220 187 L230 187 Z"/>
 
-      <path class="svg-arrow" d="M225 272 L225 296"/>
-      <path class="svg-arrow-head" d="M225 302 L220 293 L230 293 Z"/>
+      <rect class="svg-box-c1" x="30" y="196" width="390" height="48" rx="7"/>
+      <text class="svg-label" x="225" y="216" text-anchor="middle">Agent 会话</text>
+      <text class="svg-small" x="225" y="232" text-anchor="middle">需要细节时用文件工具读 topic files，不预加载</text>
 
-      <rect class="svg-box-c3" x="30" y="308" width="390" height="50" rx="7"/>
-      <text class="svg-label" x="225" y="329" text-anchor="middle">维护索引，旧记忆默认长期保留</text>
-      <text class="svg-small" x="225" y="346" text-anchor="middle">transcript 可清理，auto-memory 不随之删除</text>
+      <path class="svg-arrow" d="M150 244 L150 268"/>
+      <path class="svg-arrow-head" d="M150 274 L145 265 L155 265 Z"/>
+
+      <rect class="svg-box" x="30" y="274" width="180" height="52" rx="7"/>
+      <text class="svg-label" x="120" y="295" text-anchor="middle">Topic files</text>
+      <text class="svg-small" x="120" y="311" text-anchor="middle">type: user / feedback / project / reference</text>
+
+      <path class="svg-arrow" d="M210 300 L232 300"/>
+      <path class="svg-arrow-head" d="M240 300 L231 295 L231 305 Z"/>
+
+      <rect class="svg-box" x="240" y="274" width="180" height="52" rx="7"/>
+      <text class="svg-label" x="330" y="295" text-anchor="middle">写入门控 → 更新</text>
+      <text class="svg-small" x="330" y="311" text-anchor="middle">MEMORY.md 索引 + 新条目</text>
+
+      <path class="svg-dash" d="M420 290 L445 290 L445 74 L426 74"/>
+      <path class="svg-arrow-head" d="M420 74 L429 69 L429 79 Z"/>
+      <text class="svg-small" x="458" y="190" transform="rotate(90 458 190)">下一轮启动</text>
 
       <rect class="svg-box-c1" x="480" y="52" width="180" height="50" rx="7"/>
       <text class="svg-label" x="570" y="73" text-anchor="middle">历史 rollout</text>
@@ -297,17 +320,16 @@ details.handcalc{margin-top:14px}
       <text class="svg-label" x="675" y="391" text-anchor="middle">memory_summary.md · MEMORY.md · skills/</text>
       <text class="svg-small" x="675" y="409" text-anchor="middle">启动注入摘要；知识手册按需 grep；成熟流程升为 skill</text>
 
-      <path class="svg-arrow-head" d="M480 395 L470 390 L470 400 Z"/>
       <text class="svg-small" x="450" y="440" text-anchor="middle">右边产物回到未来会话；左边索引在下一轮启动时重新加载</text>
     </svg>
-    <figcaption>图 1：Claude Code 的在线回路与 Codex 的离线流水线（§2–§10）。注意 Codex 的 raw_memories.md 是整合输入，不是最终产物。</figcaption>
+    <figcaption>图 1：两种本地 CLI 形态——Claude Code 的在线回路与 Codex 的离线流水线（§2–§10）。Codex 的 raw_memories.md 是整合输入，不是最终产物；Anthropic 的后台四层与 Dreaming 是另一套体系，见 §06 的表 3。</figcaption>
   </figure>
 </section>
 
 <section class="block" id="results">
-  <div class="sec-head"><span class="sec-num">06</span><h2>参数与默认值：两边的差异在哪里</h2></div>
-  <p class="sec-sub">读完这节你应该能说出哪些是官方默认、哪些只是可配置阈值。</p>
-  <div class="tbl-cap">表 2：Codex 本地默认参数（§8.2，版本可能变化）</div>
+  <div class="sec-head"><span class="sec-num">06</span><h2>效果与参数：本地默认值，以及四层记忆的位置</h2></div>
+  <p class="sec-sub">读完这节你应该能说出本地 CLI 的可配置阈值，并知道 Anthropic 的后台离线记忆补上了哪一层。</p>
+  <div class="tbl-cap">表 2：Codex 本地默认参数（§8.2，版本可能变化；键名省略 <code>memories.</code> 命名空间）</div>
   <div class="tbl-scroll">
     <table>
       <thead><tr><th>配置项</th><th>默认值</th><th>含义</th></tr></thead>
@@ -323,11 +345,45 @@ details.handcalc{margin-top:14px}
   </div>
   <p>
     注意“候选资格”不等于“物理删除”：<code>max_unused_days</code> 只决定是否进入整合候选，不能笼统说超过 30 天就立即删掉所有记忆。
-    单次启动最多处理 16 条，相对 256 条的整合池只有 6.25%——这个比例说明提取是细水长流，不是一次全量重读。
+    另外，16 是单次启动的提取上限，256 是 Phase 2 的原始 memory 保留上限——两者不在同一层、也不是同一单位，不能直接相除当成提取吞吐比例。
   </p>
   <p>
     两者默认开关也不同：Claude Code 常规本地 Auto Memory 默认开启，Codex 本地 Memories 默认关闭、需要手动启用。
     这个差异直接影响“为什么我的 Codex 不记事”这类问题的排查方向。
+  </p>
+
+  <h4 class="sub-h">本地 CLI 之外：Anthropic 的四层记忆与 Dreaming（§5A）</h4>
+  <p>
+    原文特意声明：上面的对比只是两者<strong>本地 CLI 默认形态</strong>的速记，不代表 Claude 生态没有后台离线记忆。
+    Anthropic 在 2026-11 的官方研究里把记忆组织成四层，并由 Dreaming 在会话间隙离线整理；Dreaming 的四个动作是对照 Transcripts 纠错、合成 Wiki 等表征、把关键记忆向上晋升到常驻上下文、把冗长细节向下瘦身并留链接。
+  </p>
+  <div class="tbl-cap">表 3：四层记忆与 Dreaming 的读写关系（§5A.1）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>层级（自底向上）</th><th>是什么</th><th>与 Dreaming 的关系</th></tr></thead>
+      <tbody>
+        <tr><td>Transcripts</td><td>可搜索的原始事件日志，不可篡改的事实基准</td><td>向上发出三条箭头，分别到 notes、representations 与 injected context</td></tr>
+        <tr><td>Memory notes</td><td>Claude 写下的显著观察，可在会话中直接写</td><td>可从 Transcripts 提炼，也可被 Dreaming 对照原始日志纠错</td></tr>
+        <tr><td>Memory representations</td><td>由日志与笔记合成的结构化表征，典型是 Wiki</td><td>与 notes、injected context 均为双向箭头</td></tr>
+        <tr><td>Injected context</td><td>每次新会话预加载的常驻索引，如 MEMORY.md 前 200 行 / 25 KB</td><td>Dreaming 向上晋升关键记忆，也向下搬运细节以控制体积</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="tbl-cap">表 4：原报告的四个可核对结果（§5A.4–§5A.8）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>场景</th><th>数字</th><th>说明了什么</th></tr></thead>
+      <tbody>
+        <tr><td>Pokémon Red 长程任务</td><td><span data-src="§5A.6">1,935</span> 步抵达华蓝市</td><td>Memory+Dreaming 在约第 1,850 步找到出口；一次错误记忆可浪费约 <span data-src="§5A.6">3,000</span> 步</td></tr>
+        <tr><td>显著性判断的代际差</td><td><span data-src="§5A.4">413 → 10</span> 个文件</td><td>同在第 9,989 步：Sonnet 3.7 留下 413 个文件、977,930 字符；Fable 5 只留 10 个文件、43,406 字符</td></tr>
+        <tr><td>Wiki 的规模演化</td><td><span data-src="§5A.7">103 → 222</span> 页</td><td>页面仅增 <span data-src="§5A.7">2.15×</span>，链接从 766 增至 12,893 条（<span data-src="§5A.7">16.8×</span>）；仅 Wiki 作答从 13% 升到 48%，Wiki+搜索从 54% 升到 61%</td></tr>
+        <tr><td>Wiki 膨胀反模式</td><td><span data-src="§5A.7">115 → 203</span> KB</td><td>68 页、255 条链接、16 个孤立页；体积是原文的 <span data-src="§5A.7">1.77×</span>，等于没有抽象</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    这些结果把分工说清楚了：在线写入解决“当下什么值得记”，离线 Dreaming 解决“事后怎么纠错、抽象与瘦身”。
+    本页 §04 的写入门控只管前者；后者是本地 CLI 之外的另一套机制，不能因为本地形态没有它，就推断整个生态没有。
   </p>
 </section>
 
@@ -335,7 +391,7 @@ details.handcalc{margin-top:14px}
   <div class="sec-head"><span class="sec-num">07</span><h2>边界：记忆能做什么，不能做什么</h2></div>
   <p class="sec-sub">读完这节你应该知道哪些期待本身就不该交给记忆。</p>
   <ul>
-    <li><strong>记忆不是安全护栏。</strong>写在 Markdown 里的规则只是影响模型行为的上下文，不是强制策略。必须确保执行的操作要用 hooks、权限与工具层拦截兜底。</li>
+    <li><strong>记忆不是安全护栏。</strong>写在 Markdown 里的规则只是影响模型行为的上下文，不是强制策略。执行侧的红线必须由 hooks、权限与工具层拦截兜底。</li>
     <li><strong>记忆不是权重更新。</strong>它不改变模型参数，只改变下次会话可见的上下文。所以“模型学会了”这个说法在记忆语境里是比喻，不是字面意义。</li>
     <li><strong>不能把未验证的推测当事实。</strong>Codex 的公开模板明确把 assistant 的自我陈述列为不可当已验证事实的来源；用户消息与工具验证证据的优先级更高。</li>
     <li><strong>Write-time Gate 与检索同等重要。</strong>没价值的经历应当不保存。一次性问题、应重新查询的实时数据、无迁移结论的“执行了测试”、未采纳的方案，都不该进记忆库。</li>
@@ -349,9 +405,9 @@ details.handcalc{margin-top:14px}
 </section>
 
 <footer>
-  <div>Coding Agent Memory：五类记忆与两条流水线</div>
+  <div>Coding Agent Memory：五类记忆与两种本地形态</div>
   <div class="src">
-    来源：飞书技术文档《Codex 与 Claude Code 的 Memory 机制》（2026-12）· §0–§10<br>
+    来源：飞书技术文档《Codex 与 Claude Code 的 Memory 机制》（2026-12）· §0–§12（含 §5A）<br>
     延伸：<a href="https://www.anthropic.com/research/components-of-agent-memory" target="_blank" rel="noopener">The components of agent memory</a> ·
     <a href="https://code.claude.com/docs/en/memory" target="_blank" rel="noopener">Claude Code Memory 文档</a>
   </div>
@@ -371,7 +427,7 @@ details.handcalc{margin-top:14px}
         { q: '结论', a: '不写。优先读源信息，避免记忆与仓库状态漂移。', cls: 'no' }
       ],
       ok: false,
-      verdict: '不写。能从仓库直接得到的事实，源码是第一真相。'
+      verdict: '不写。能从仓库直接得到的事实，源码是第一真相。原文这里有两处口径：§1.3 把「项目惯用 uv」列为 Semantic 例子，§4.3 的「代码可得」规则又指向不写；本页按后者判，不把它当成唯一答案。'
     },
     {
       text: '用户要求：复杂故障先列现象、候选根因与排除证据，确认方案后再改代码。',

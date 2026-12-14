@@ -1,14 +1,11 @@
 <!-- LEDGER
 | 值 | 出处 | 公式 |
-| 295.22 | §1.1 | 989/3.35 |
+| 295 | §1.1 | 989/3.35 |
 | 327680 | §8.2 | 2*80*8*128*2 |
 | 2.5 | §8.2 | 327680*8192/1024/1024/1024 |
 | 2 | §5.3 | 10-3-5 |
-| 7 | §5.3 | 10-3 |
 | 8 | §5.3 | 10-1-1 |
 | 6 | §5.3 | 8-1-1 |
-| 3.75 | §8.2 | 7.5/200*100 |
-| 7.5 | §8.2 | (16-1)/2 |
 -->
 <!DOCTYPE html>
 <html lang="zh-CN" data-source-version="doc-2026-11">
@@ -45,6 +42,7 @@ details.handcalc{margin-top:14px}
 .req-state{font-size:11px;padding:2px 7px;border-radius:20px;border:1px solid var(--border-strong);color:var(--text-soft);white-space:nowrap}
 .req-state.running{border-color:var(--accent);color:var(--accent)}
 .req-state.done{border-color:var(--c3);color:var(--c3)}
+.infer{display:inline-block;font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;line-height:1.4;padding:0 5px;margin:0 2px;border:1px solid var(--c2);border-radius:4px;color:var(--c2);background:var(--c2-soft);white-space:nowrap;vertical-align:1px}
 .req-track{flex:1;height:9px;background:var(--bg-soft);border:1px solid var(--border);border-radius:6px;overflow:hidden;min-width:60px}
 .req-track i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}
 .req-meta{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--text-soft);width:96px;text-align:right}
@@ -68,7 +66,7 @@ details.handcalc{margin-top:14px}
       <a href="#method">核心方法</a>
       <a href="#budget">预算调度</a>
       <a href="#arch">架构</a>
-      <a href="#results">效果</a>
+      <a href="#results">默认配置</a>
       <a href="#limits">边界</a>
     </nav>
   </div>
@@ -82,7 +80,7 @@ details.handcalc{margin-top:14px}
   <p class="hero-sub">
     V0 把调度器和 GPU Worker 放在同一个进程里，三队列分相调度在低并发下工作良好，却在高并发时被 Python 调度与字符串处理拖成 CPU 瓶颈。
     V1 把系统拆成 API Server 与 EngineCore 两个进程，用 ZMQ 异步通信；调度器退化为一个字典 <code>{req_id: num_tokens}</code>。
-    代价是工程复杂度转移：状态机简化了，但进程间一致性和 DP 串行线成了新的边界。
+    代价是工程复杂度转移：状态机简化了，但多进程通信与跨 rank 负载均衡成了新的边界。
   </p>
   <div class="meta">
     <span>Kwon et al. (SOSP 2023) · vLLM Team</span>
@@ -212,8 +210,9 @@ details.handcalc{margin-top:14px}
     <div class="alloc-line" id="allocLine">Step 0：尚未调度</div>
     <div id="history"></div>
     <p class="sim-note">
-      模拟规则按 §5.3 的文字描述实现：running 的 Decode 优先，其次 running 的 Prefill 续算，最后 waiting 的 Prefill 切片。
-      覆盖「同一步内 Prefill 完成即停」；未覆盖真实引擎中的序列数上限、块空间校验与抢占——这是一个<strong>简化模拟</strong>。
+      模拟规则按 §5.3 的示例推演：running 的 Decode 优先，其次 running 的 Prefill 续算，最后 waiting 的 Prefill 切片。
+      其中「同一步内 Prefill 完成后不再接着 Decode」「running 中未完成 Prefill 的请求优先续算」两条是从 §5.3 的 Step 1/Step 2 示例反推的规则<span class="infer">推断</span>（原文未明说）。
+      为演示终止，给每条请求固定输出 3 个 Token。未覆盖真实引擎中的序列数上限、块空间校验与抢占——这是一个<strong>简化模拟</strong>。
     </p>
     <details class="handcalc">
       <summary>手算两组参数</summary>
@@ -240,6 +239,10 @@ details.handcalc{margin-top:14px}
       <text class="svg-label" x="222" y="82" text-anchor="middle">LLMEngine（单进程）</text>
       <text class="svg-small" x="222" y="101" text-anchor="middle">Tokenize · Schedule · Sample · Detokenize · HTTP</text>
       <text class="svg-small" x="222" y="115" text-anchor="middle">全部串行，受 Python GIL 限制</text>
+
+      <path class="svg-arrow" d="M222 122 L222 139"/>
+      <path class="svg-arrow-head" d="M222 145 L217 136 L227 136 Z"/>
+      <text class="svg-small" x="236" y="137">调用</text>
 
       <rect class="svg-box-c1" x="55" y="145" width="335" height="72" rx="8"/>
       <text class="svg-label" x="222" y="168" text-anchor="middle">CPU：Scheduler + BlockSpaceManager</text>
@@ -288,7 +291,7 @@ details.handcalc{margin-top:14px}
 </section>
 
 <section class="block" id="results">
-  <div class="sec-head"><span class="sec-num">06</span><h2>V1 不是“更快的 V0”，而是把默认配置整体换了一套</h2></div>
+  <div class="sec-head"><span class="sec-num">06</span><h2>V1 换的是默认配置，不只是单点加速</h2></div>
   <p class="sec-sub">读完这节你应该知道：哪些能力在 V1 从“可选”变成了“默认”，以及它们之间的依赖关系。</p>
   <p class="tbl-cap">表 1：vLLM V0 与 V1 核心架构差异（§8.1）。</p>
   <div class="tbl-scroll">
@@ -309,7 +312,7 @@ details.handcalc{margin-top:14px}
   </div>
   <p>
     这张表的关键不是逐行比较，而是<strong>依赖链</strong>：没有 Zero-Overhead APC，默认开启 Prefix Caching 就是负收益；没有 Piecewise CUDA Graph，默认开启 Chunked Prefill 就会丢掉图捕获。
-    V1 能把这些开关全部翻成默认，是因为底层分别解决了它们的开销问题。
+    V1 能把这些开关全部翻成默认，是因为底层分别解决了它们的开销问题。原文没有给出 V0/V1 的端到端对比数字，本节比较的是默认配置与依赖关系，不是 benchmark。
   </p>
   <p>
     另一个容易被忽略的变化是<strong>数据抽象</strong>：V0 的 SequenceGroup 是为 Parallel Sampling 和 Beam Search 设计的，但绝大多数线上请求只有单输出。
@@ -322,8 +325,8 @@ details.handcalc{margin-top:14px}
   <p class="sec-sub">读完这节你应该知道：什么情况下 V1 的默认策略反而会吃亏。</p>
   <ul>
     <li><strong>Recomputation 不是免费的。</strong>它用 GPU 算力换 PCIe 带宽，前提是 Prefill 重算比 KV 换出更快。若前缀缓存命中率低、序列又很长，重算成本会显著上升。</li>
-    <li><strong>token_budget 是硬约束。</strong>调大它降低 TTFT，但每步混入的计算变重，并发 Decode 的 ITL 毛刺变大；调小则 ITL 平稳但超长 Prompt 的 TTFT 升高。文档给出的常见甜点区间是 2048–8192，仍需按 SLA 压测。</li>
-    <li><strong>每个 DP rank 仍是一条串行调度线。</strong>V1 的 EngineCore 解耦解决的是 CPU 与 GPU 之间的等待，不改变单个 DP rank 内调度的串行本质；跨 rank 的负载均衡仍是外部问题。</li>
+    <li><strong>token_budget 是硬约束。</strong>调大它降低 TTFT，但每步混入的计算变重，并发 Decode 的 ITL 毛刺变大；调小则 ITL 平稳但超长 Prompt 的 TTFT 升高。文档给出的常见甜点区间是 <span data-src="§8.2">2048–8192</span>，仍需按 SLA 压测。</li>
+    <li><strong>每个 DP rank 仍是一条串行调度线。</strong>V1 的 EngineCore 解耦解决的是 CPU 与 GPU 之间的等待，不改变单个 DP rank 内调度的串行本质；跨 rank 的负载均衡仍是外部问题<span class="infer">推断</span>（V1 每个 DP rank 一个 EngineCore，由该架构推出，原文未展开）。</li>
     <li><strong>PD 分离不是默认解。</strong>它把瓶颈从单机算存干扰转移到跨节点 KV 传输；极短 Prompt 或小规模部署下，传输开销可能抵消收益。</li>
   </ul>
   <p>
@@ -350,6 +353,7 @@ details.handcalc{margin-top:14px}
     { id: 'R2', total: 5 },
     { id: 'R3', total: 12 }
   ];
+  var OUT_LEN = 3;
   var state = null;
   var step = 0;
   var history = [];
@@ -380,6 +384,7 @@ details.handcalc{margin-top:14px}
       if (r.running && r.prefill >= r.total && !r.done && left > 0) {
         alloc[r.id] = (alloc[r.id] || 0) + 1;
         r.decoded += 1;
+        if (r.decoded >= OUT_LEN) r.done = true;
         left -= 1;
       }
     });
@@ -424,10 +429,10 @@ details.handcalc{margin-top:14px}
       var row = document.createElement('div');
       row.className = 'req-row';
       var pct = r.total ? Math.round(r.prefill / r.total * 100) : 0;
-      var label = r.prefill >= r.total ? (r.decoded > 0 ? 'decode' : 'prefilled') : (r.running ? 'prefill' : 'waiting');
+      var label = r.done ? 'done' : (r.prefill >= r.total ? (r.decoded > 0 ? 'decode' : 'prefilled') : (r.running ? 'prefill' : 'waiting'));
       row.innerHTML =
         '<span class="req-name">' + r.id + '</span>' +
-        '<span class="req-state' + (r.running ? ' running' : '') + '">' + label + '</span>' +
+        '<span class="req-state' + (r.done ? ' done' : (r.running ? ' running' : '')) + '">' + label + '</span>' +
         '<span class="req-track"><i style="width:' + pct + '%"></i></span>' +
         '<span class="req-meta">' + r.prefill + '/' + r.total + ' · out ' + r.decoded + '</span>';
       reqList.appendChild(row);
@@ -443,6 +448,9 @@ details.handcalc{margin-top:14px}
     histEl.innerHTML = history.map(function (h) {
       return '<div class="sim-note mono">' + h + '</div>';
     }).join('');
+    var allDone = state.length > 0 && state.every(function (r) { return r.done; });
+    stepBtn.disabled = allDone;
+    stepBtn.textContent = allDone ? '已完成' : '下一步';
   }
 
   range.addEventListener('input', function () {

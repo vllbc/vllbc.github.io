@@ -1,6 +1,7 @@
 <!-- LEDGER
 | 值 | 出处 | 公式 |
 | 33.3 | §4.3 | 100/300*100 |
+| 2.9 | §3.5 | 4.3/1.5 |
 -->
 <!DOCTYPE html>
 <html lang="zh-CN" data-source-version="doc-2026-11">
@@ -45,6 +46,7 @@ details.handcalc{margin-top:14px}
   .calc-row{grid-template-columns:96px 1fr 52px}
   .flow .svg-small{font-size:10.5px}
 }
+.card .sub{font-family:inherit;font-size:13.5px;line-height:1.85;color:var(--text-muted)}
 </style>
 </head>
 <body>
@@ -116,7 +118,7 @@ details.handcalc{margin-top:14px}
 </div>
 
 <section class="block" id="problem">
-  <div class="sec-head"><span class="sec-num">01</span><h2>为什么大规模 RL 比 SFT 难一个量级</h2></div>
+  <div class="sec-head"><span class="sec-num">01</span><h2>为什么大规模 RL 比 SFT 难：从离线拟合到在线系统</h2></div>
   <p class="sec-sub">读完这节你应该能说清“在线学习系统”与“离线数据训练”的结构差异。</p>
   <p>
     SFT 的数据离线固定，训练是一个封闭的监督问题。RL 的数据由当前 policy 在线生成：模型、数据分布、reward 与系统吞吐形成闭环。
@@ -124,7 +126,7 @@ details.handcalc{margin-top:14px}
   </p>
   <p>
     大规模下还叠加四层工程复杂度：rollout 与 trainer 解耦后的 policy staleness、reward 服务的吞吐瓶颈、沙盒环境的失败率、以及 MoE 路由的离散跳变。
-    MiMo-V2.6 的直播面板暴露了这套系统的规模——13 大监控模块、2000+ 实时 Tag；单条 Agent 轨迹阶段性平均 55～65 轮、总上下文可达约 100K tokens。
+    MiMo-V2.6 的直播面板暴露了这套系统的规模——13 个面板模块（可按七层归类）、2000+ 实时 Tag；单条 Agent 轨迹阶段性平均 55～65 轮、总上下文可达约 100K tokens。
   </p>
   <p>
     所以判断一条 Big Run 健不健康，不能只看 reward 曲线。你要能回答：有效样本率是多少？staleness 的 p95 是多少？train-infer KL 有没有抬头？
@@ -152,13 +154,13 @@ details.handcalc{margin-top:14px}
   </div>
   <p>
     七层不是并列的七个模块，而是一条有反馈回路的流水线：Trainer 更新后周期性把权重热同步给 Rollout；Rollout 产出的轨迹经 Reward 打分后回到 Trainer；
-    Environment 的失败会伪装成负 reward 污染信号；Evaluation 是唯一能判断“真能力是否提升”的锚点。
+    Environment 的失败会伪装成负 reward 污染信号；Evaluation 是最可靠的锚点之一，但还要结合 reward 分项、固定 benchmark 与真实轨迹回放一起判断“真能力是否提升”。
   </p>
 </section>
 
 <section class="block" id="method">
-  <div class="sec-head"><span class="sec-num">03</span><h2>三个最关键的机制</h2></div>
-  <p class="sec-sub">读完这节你应该能解释有效样本率、staleness 与 TIM 各自的因果链。</p>
+  <div class="sec-head"><span class="sec-num">03</span><h2>四个关键机制</h2></div>
+  <p class="sec-sub">读完这节你应该能解释有效样本率、staleness、TIM 与 Reward 服务各自的因果链。</p>
 
   <div class="card">
     <div class="card-head"><span class="pill p1">机制一</span><h4>Dynamic Sampler：有效样本率比 GPU 数更重要</h4></div>
@@ -185,6 +187,15 @@ details.handcalc{margin-top:14px}
       Trainer（Megatron/FSDP，BF16，TP/PP/DP/EP）与 Rollout（vLLM/SGLang，Paged KV Cache，可能 FP8）即使加载完全相同的 checkpoint，概率仍不同。
       Dense 模型里微小 logit 误差只是连续微调；MoE 的 router 是 Top-K 离散选择——E3 = 0.501、E7 = 0.499，一丝数值差异就换 expert，后续几十层计算路径彻底分叉。
       R3（Rollout Routing Replay）不是冻住 router，而是“岔路口回放”：推理时记录 Top-K expert 选择，训练时原样回放，让 old policy 与 training policy 走同一张计算图。
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pill pa">机制四</span><h4>Reward Infrastructure：从打分脚本到高并发微服务</h4></div>
+    <div class="sub">
+      Reward Router 把请求分给 Rule Verifier、LLM Judge 与 Sandbox，再汇成 Reward Result。生产级服务要具备 9 项能力：Batching、Async、Timeout、Retry、Cache、Fallback、Circuit Breaker、Rate Limit、Priority。
+      监控必须拆开 reward 分项（answer / format / length / tool）与服务指标（qps、p50/p95/p99、queue_size、error_rate、timeout_rate、retry_rate）。
+      Judge 可靠性另看 6 项：judge-human agreement、repeat consistency、position bias、length bias、timeout、invalid output；铁律是 infra failure 必须标记 <code>infra_error</code> 后 mask / retry / discard，绝不能记成负 reward。
     </div>
   </div>
 
@@ -234,6 +245,7 @@ details.handcalc{margin-top:14px}
     <div class="verdict" id="verdict"></div>
     <p class="sim-note">
       按 <code>T_async ≈ max(T_rollout, T_env, T_reward, T_train) + T_sync</code> 的简化模型计算，不含 env 与 sync 开销。
+      队列净增速按入口与消费上限之差估算：<code>Rollout − min(Rollout, Reward, Trainer)</code>，不是把所有快于瓶颈的环节相加。
       Little's Law：L = λW，生产速度大于消费速度时队列长度与等待时间持续上升。
     </p>
   </div>
@@ -247,7 +259,7 @@ details.handcalc{margin-top:14px}
 </section>
 
 <section class="block" id="arch">
-  <div class="sec-head"><span class="sec-num">05</span><h2>诊断全景：六步 SOP 与五层分流</h2></div>
+  <div class="sec-head"><span class="sec-num">05</span><h2>诊断全景：六步 SOP 与七层定位</h2></div>
   <p class="sec-sub">读完这节你应该能按固定顺序排查，而不是从 reward 曲线开始猜。</p>
   <figure>
     <svg class="flow" viewBox="0 0 900 440" width="100%" role="img" aria-label="RL Big Run 七层拓扑与五层诊断">
@@ -289,7 +301,7 @@ details.handcalc{margin-top:14px}
 
       <rect class="svg-box-c3" x="40" y="236" width="830" height="50" rx="8"/>
       <text class="svg-label" x="455" y="257" text-anchor="middle">⑦ 离线评测与业务指标：fixed benchmark · 真实 trajectory 回放 · PV · checkpoint selection</text>
-      <text class="svg-small" x="455" y="275" text-anchor="middle">唯一能判断“真能力提升”还是“reward 刷分”的锚点</text>
+      <text class="svg-small" x="455" y="275" text-anchor="middle">最可靠的锚点之一，但还要结合 reward 分项与真实轨迹回放</text>
 
       <text class="svg-title" x="450" y="316" text-anchor="middle">六步排查 SOP：从数据到系统，最后才看 Eval</text>
 
@@ -317,6 +329,12 @@ details.handcalc{margin-top:14px}
       <text class="svg-small" x="825" y="351" text-anchor="middle">Step 6</text>
       <text class="svg-small" x="825" y="368" text-anchor="middle">Eval 真掉了吗</text>
 
+      <path class="svg-arrow" d="M165 358 L174 358"/><path class="svg-arrow-head" d="M180 358 L171 353 L171 363 Z"/>
+      <path class="svg-arrow" d="M315 358 L324 358"/><path class="svg-arrow-head" d="M330 358 L321 353 L321 363 Z"/>
+      <path class="svg-arrow" d="M465 358 L474 358"/><path class="svg-arrow-head" d="M480 358 L471 353 L471 363 Z"/>
+      <path class="svg-arrow" d="M615 358 L624 358"/><path class="svg-arrow-head" d="M630 358 L621 353 L621 363 Z"/>
+      <path class="svg-arrow" d="M765 358 L774 358"/><path class="svg-arrow-head" d="M780 358 L771 353 L771 363 Z"/>
+
       <text class="svg-small" x="450" y="412" text-anchor="middle">事故处理七步：Freeze → 保留证据 → 对比最后健康 checkpoint → 找首个坏 step → 重放 → 小分叉实验 → 恢复主 Run</text>
     </svg>
     <figcaption>图 1：七层流水线与六步 SOP（§1.1、§4.1）。排查顺序刻意从数据开始，最后才看 Eval——因为前面的层会污染后面的层。</figcaption>
@@ -328,7 +346,7 @@ details.handcalc{margin-top:14px}
 </section>
 
 <section class="block" id="results">
-  <div class="sec-head"><span class="sec-num">06</span><h2>三个机制的真实收益与代价</h2></div>
+  <div class="sec-head"><span class="sec-num">06</span><h2>两个机制的收益口径与五线联动</h2></div>
   <p class="sec-sub">读完这节你应该能区分“系统指标改善”与“模型能力提升”。</p>
 
   <h4 class="sub-h">ARL-Tangram：动作级编排</h4>
@@ -338,7 +356,7 @@ details.handcalc{margin-top:14px}
     官方实测：平均单步 Action 完成时间最多加速 4.3×、RL 单步总耗时最多加速 1.5×、外部资源最多节省 71.2%。
   </p>
   <p>
-    注意口径：4.3× 是<strong>单步 Action</strong> 的加速，1.5× 才是<strong>整步 RL</strong> 的加速。两者差了一个量级，说明并行调度只能吃掉等待时间，吃不掉计算与通信。
+    注意口径：4.3× 是<strong>单步 Action</strong> 的加速，1.5× 才是<strong>整步 RL</strong> 的加速。前者约为后者的 <span data-src="§3.5">2.9 倍</span>，说明并行调度只能吃掉等待时间，吃不掉计算与通信。
     拿 4.3× 当端到端收益是常见的误读。
   </p>
 
@@ -429,14 +447,12 @@ details.handcalc{margin-top:14px}
     capOut.textContent = cap;
     neckOut.textContent = neck.name;
 
-    var producers = stages.filter(function (s) { return s.v > cap; });
-    var net = producers.reduce(function (a, s) { return a + (s.v - cap); }, 0);
+    var net = Math.max(0, r - cap);
     queueOut.textContent = net > 0 ? '+' + net + '/s' : '0';
 
     if (net > 0) {
-      var names = producers.map(function (s) { return s.name; }).join('、');
-      verdict.innerHTML = '瓶颈是 <strong>' + neck.name + '</strong>（' + cap + ' traj/s）。' + names +
-        ' 的产出高于它，队列以 <strong>' + net + ' traj/s</strong> 净增——staleness 会持续上升，直到队列或超时机制把积压清掉。';
+      verdict.innerHTML = '瓶颈是 <strong>' + neck.name + '</strong>（' + cap + ' traj/s）。Rollout 产出 ' + r +
+        '，整条线只能消费 ' + cap + '，系统总积压以 <strong>' + net + ' traj/s</strong> 净增——staleness 会持续上升，直到队列或超时机制把积压清掉。';
     } else {
       verdict.textContent = '三环节同速，队列稳定。这是理想状态，实际还要扣除 env 与 weight sync 的开销。';
     }
