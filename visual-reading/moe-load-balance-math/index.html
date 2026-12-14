@@ -1,0 +1,446 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 32.7 | §2.3 | (149.4-100.5)/149.4*100 |
+| 0.67 | §2.3 | 100.5/149.4 |
+| 1.00 | §2.3 | 4*(1*0.25) |
+| 3.00 | §2.3 | (200-50)/50 |
+| 3.88 | §2.3 | 4*(1*0.97) |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-11">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MoE 负载均衡：Aux Loss 的盲区与 Loss-Free Bias</title>
+<meta name="description" content="MoE 负载均衡精读：为什么 Aux Loss 等于 1.0 时真实路由仍可能 100% 坍塌，MaxVio 怎么算，Loss-Free Bias 为什么只选人不分钱，Quantile Balancing 又解决了什么。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-c1{fill:var(--c1-soft);stroke:var(--c1);stroke-width:1.1}
+.flow .svg-box-c2{fill:var(--c2-soft);stroke:var(--c2);stroke-width:1.1}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11.5px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:10px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.3;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.flow .svg-dash{stroke:var(--c2);stroke-width:1.2;fill:none;stroke-dasharray:4 3}
+.expert-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.expert-cell{border:1px solid var(--border);border-radius:8px;padding:10px 8px;text-align:center;background:var(--bg-surface)}
+.expert-cell .e-name{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--text-soft)}
+.expert-cell .e-count{font-size:20px;font-weight:700;color:var(--text);margin:4px 0}
+.expert-cell .e-p{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--text-soft)}
+.expert-cell.hot{border-color:var(--accent);background:var(--accent-soft)}
+.expert-cell.cold{opacity:.55}
+.readout-row{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0}
+.readout-box{flex:1;min-width:130px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg-soft)}
+.readout-box .r-k{font-size:11px;color:var(--text-soft)}
+.readout-box .r-v{font-family:"JetBrains Mono",monospace;font-size:20px;font-weight:700;color:var(--text);margin-top:2px}
+:root .readout-box .r-v.warn{color:var(--accent)}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .expert-grid{grid-template-columns:repeat(2,1fr)}
+  .flow .svg-small{font-size:10.5px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">MoE 负载均衡 · Aux Loss 盲区</div>
+    <nav>
+      <a href="#problem">为什么不均</a>
+      <a href="#prior">Aux Loss</a>
+      <a href="#blind">盲区证明</a>
+      <a href="#metric">真实指标</a>
+      <a href="#bias">Loss-Free</a>
+      <a href="#results">实验数字</a>
+      <a href="#limits">边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>MoE 训练 · 路由 · 负载均衡</span>
+  <h1>MoE 负载均衡：Aux Loss 为什么不可信，Bias 该怎么更新</h1>
+  <p class="hero-sub">
+    Token Choice 路由不约束每个专家收到多少 token，负载失衡会直接拖垮全集群步时。主流做法是加 Aux Loss，
+    但它只是可微的训练代理目标——即使 Aux Loss 完美等于 1.0，真实路由仍可能 100% 坍塌到单个专家。
+    原手册把这条盲区严格证出来，再讲 Loss-Free Bias 与 Quantile Balancing 分别补上了什么。
+  </p>
+  <div class="meta">
+    <span>MoE 训练手册 §2.3–2.4 · 2026-11</span>
+    <a href="https://huggingface.co/spaces/huggingface/moe-blogpost" target="_blank" rel="noopener">MoE Blogpost ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    Aux Loss 的形式是 <code>L_aux = αN Σ f_i P_i</code>：<code>f_i</code> 是专家 i 实际收到的分配占比（不可微，stop-gradient），
+    <code>P_i</code> 是全量 Softmax 概率的批内均值（可微，梯度从这里回传）。完美均衡时 <code>f_i = P_i = 1/N</code>，归一化后恰好等于 1。
+  </p>
+  <p>
+    <strong>盲区：</strong>只要 Router 把概率压平到所有 <code>P_i ≈ 1/N</code>，无论真实分配 <code>f_i</code> 歪成什么样——哪怕 100% 涌向 0 号专家——
+    <code>N Σ f_i P_i = Σ f_i ≡ 1</code>。Aux Loss 稳稳显示 1.0。它衡量的是“概率是否均匀”，不是“负载是否均匀”。
+  </p>
+  <p>
+    <strong>真正该看的是 MaxVio</strong>：<code>(max c_i − c̄) / c̄</code>，并且要同时看 expert 级与 GPU rank 级。EP 并行下三个偏热专家共置在一张卡上，
+    单专家 MaxVio 不大也会形成木桶短板。
+  </p>
+  <p>
+    <strong>Loss-Free Bias</strong> 把均衡信号从梯度里拿出来：<code>S = TopK(s + b, k)</code>，b 只参与选人、不进入混合权重、不参与反向传播，
+    每个 optimizer step 后按 <code>sign(c̄ − c_i)</code> 直接更新。<strong>Quantile Balancing</strong> 则用分位点一步解出满足目标负载的 bias。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§2.3">1.0</div>
+      <div class="k">概率打平时 Aux Loss 的归一化值；此时真实路由可以 100% 坍塌到单个专家</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§2.3">32.7<small>%</small></div>
+      <div class="k">forced-biased 相对 forced-even 的吞吐蒸发：149.4 → 100.5 TFLOP/s</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§2.3">5.8<small>%</small></div>
+      <div class="k">global-batch 作用域换来质量改善的代价：step 相对 micro-batch 变慢约 5.8%</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>Token Choice 天生不约束专家负载</h2></div>
+  <p class="sec-sub">读完这节你应该知道：为什么 MoE 必须配一套负载均衡机制，而不是“路由学好就行”。</p>
+  <p>
+    当前工业界绝对主流的是 <strong>Token Choice</strong>：每个 token 独立选出 Top-K 专家。它严格满足自回归因果性、训推路径相同、每个 token 算力固定。
+    代价是每个专家收到的 token 数量完全不受约束——Router 只要发现少数专家“好用”，就会持续把 token 送过去，形成富者愈富。
+  </p>
+  <p>
+    另一条路是 <strong>Expert Choice</strong>：每个专家在整批候选里挑固定容量 C 个 token。它天然 100% 硬件负载均衡、不需要 Aux Loss，
+    但有致命硬伤——<em>未来 token 泄漏</em>：候选池涵盖同一序列后续位置时，第 5 个 token 能否入选取决于第 6…T 个 token 的得分。
+    自回归逐 token 推理时根本没有未来 token 可比，训推分布直接割裂。
+  </p>
+  <p>
+    还有 <strong>Expert Threshold</strong>：用固定或历史统计的阈值替代批内竞争排序，避免依赖未来 token，数据分布稳定时可近似均衡，
+    并允许困难 token 激活更多专家；代价是单 token 算力不再固定。
+  </p>
+  <p>
+    失衡的代价是实打实的：EP 并行下专家分布在不同 GPU 上，All-to-All 与 Grouped GEMM 的步时由最忙的那张卡决定。
+    热点专家所在的卡拖慢整个集群，其余卡空转等待。
+  </p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>Aux Loss：把均衡写成可微的代理目标</h2></div>
+  <p class="sec-sub">读完这节你应该能写出 Aux Loss 的每一项，并说清梯度从哪来。</p>
+  <p>在包含 T 个有效 token 的统计窗口内，记专家 i 实际收到的分配次数为 <code>c_i</code>，全量 Softmax 概率为 <code>p_{t,i}</code>：</p>
+  <div class="eq"><code>f_i = c_i / (T·k)</code>　　<code>P_i = (1/T) Σ_t p_{t,i}</code>　　<code>L_aux = αN Σ_i f_i P_i</code></div>
+  <ul>
+    <li><code>f_i</code> 来自离散 Top-K 计数，不可微，实现中视作常量（stop-gradient）。</li>
+    <li><code>P_i</code> 可微，反向梯度只通过它传回 Router：压低过载专家（<code>f_i</code> 大）的概率、抬高冷门专家的概率。</li>
+    <li>无丢弃时 <code>Σ f_i = 1</code>；完美均衡时 <code>f_i = P_i = 1/N</code>，<code>L_aux/α = N·N·(1/N)² = 1</code>。</li>
+  </ul>
+  <p>
+    注意口径：原始 Sigmoid affinity 之和不为 1，不能直接套用同一公式；部分文献（如 DeepSeek-V2）把因子 N 吸收进 <code>f_i</code> 定义，最终乘积等价。
+  </p>
+</section>
+
+<section class="block" id="blind">
+  <div class="sec-head"><span class="sec-num">03</span><h2>盲区：Aux Loss 等于 1.0 时的两种世界</h2></div>
+  <p class="sec-sub">读完这节你应该能自己把“概率打平盲区”推一遍。</p>
+  <p>
+    假设 Router 学会了“糊弄” Aux Loss：把概率分布压得极平，令所有 <code>P_i ≈ 1/N</code>，仅靠极微小噪声决定 Top-K 胜负。代入公式：
+  </p>
+  <div class="eq"><code>N Σ_i f_i P_i ≈ N · (1/N) Σ_i f_i = Σ_i f_i ≡ 1</code></div>
+  <p>
+    无论真实分配 <code>f_i</code> 歪成什么样——哪怕 100% 的 token 都涌向 0 号专家——归一化 Aux Loss 依然稳稳显示 1.0。
+    下面的模拟把这件事摆出来：固定真实分配为 <code>[200, 0, 0, 0]</code>，拖动滑块只改概率分布的尖锐度。
+  </p>
+  <div class="sim">
+    <div class="expert-grid" id="expertGrid"></div>
+    <div class="controls">
+      <label for="sharpRange">路由概率尖锐度</label>
+      <input type="range" id="sharpRange" min="0" max="100" value="0">
+      <span class="mono" id="sharpVal">0%</span>
+    </div>
+    <div class="readout-row">
+      <div class="readout-box"><div class="r-k">Normalized Aux Loss</div><div class="r-v" id="auxOut">1.00</div></div>
+      <div class="readout-box"><div class="r-k">Expert MaxVio</div><div class="r-v warn" id="vioOut">3.00</div></div>
+      <div class="readout-box"><div class="r-k">真实负载</div><div class="r-v warn">100% → E0</div></div>
+    </div>
+    <p class="sim-note" id="blindNote"></p>
+    <p class="sim-note">
+      构造参数：T = 200、k = 1、N = 4，真实计数 c = [200, 0, 0, 0]；概率从均匀插值到 [0.97, 0.01, 0.01, 0.01]。
+      读数为归一化值 <code>L_aux/α</code>（演示取 α = 1；实际 α 常为 1e-3，数值同比缩放）。这是对 §2.3 盲区证明的示意，不是真实训练日志。
+    </p>
+    <details class="handcalc">
+      <summary>手算：两种极端下的 L_aux/α 与 MaxVio</summary>
+      <div class="details-body">
+        <p><strong>概率均匀（滑块 0%）：</strong>f = [1, 0, 0, 0]，P = [0.25, 0.25, 0.25, 0.25]，L_aux/α = 4 × (1 × 0.25) = <strong>1.00</strong>；MaxVio = (200 − 50) / 50 = <strong>3.00</strong>。</p>
+        <p><strong>概率尖锐（滑块 100%）：</strong>f = [1, 0, 0, 0]，P = [0.97, 0.01, 0.01, 0.01]，L_aux/α = 4 × (1 × 0.97) = <strong>3.88</strong>；MaxVio 仍是 <strong>3.00</strong>。</p>
+        <p>结论：真实负载完全没变，L_aux/α 却能从 1.00 涨到 3.88。反过来，只要概率打平，L_aux/α 就会漏报任意程度的坍塌。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="block" id="metric">
+  <div class="sec-head"><span class="sec-num">04</span><h2>真实指标：MaxVio 与吞吐上界诊断</h2></div>
+  <p class="sec-sub">读完这节你应该能算出 MaxVio，并知道为什么要从 expert 映射到 GPU rank。</p>
+  <div class="eq"><code>MaxVio = (max_i c_i − c̄) / c̄</code>　　<code>c̄ = (1/N) Σ_i c_i = Tk / N</code></div>
+  <p>
+    手算示例：4 个专家的真实计数为 <code>[2, 2, 4, 0]</code>，均值 <code>c̄ = 2</code>（必须把零负载专家算进去），
+    所以 <code>MaxVio = (4 − 2) / 2 = 1.0</code>——最忙专家的负载是平均值的 2 倍。0 代表绝对均匀。
+  </p>
+  <p>
+    <strong>必须从专家映射到 GPU Rank。</strong>EP 并行下每张卡放多个专家（比如每卡 8 个）。就算单专家 MaxVio 看起来不大，
+    如果 3 个偏热专家恰好共置在同一张 GPU 上，该卡总工作量 <code>C_r = Σ_{i∈E_r} c_i</code> 就会形成严重木桶短板。expert MaxVio 与 rank MaxVio 要同时追踪。
+  </p>
+  <p>
+    <strong>吞吐上界诊断法：</strong>原文对比强制均匀路由（forced-even，149.4 TFLOP/s）与强偏置失衡（forced-biased，100.5 TFLOP/s），
+    直击失衡带来的近 1/3 算力蒸发。注意 forced-even 只用于系统吞吐诊断，绝不能拿来正式训练或评测质量。
+  </p>
+  <p>
+    <strong>统计作用域（Scope）是另一个维度：</strong>
+  </p>
+  <ul>
+    <li><strong>Sequence Scope（最紧）：</strong>每条独立序列内部都用匀所有专家。硬件最省心，但会把一条纯 Python 代码序列强行拆给中文/数学专家，压制领域专业化。</li>
+    <li><strong>Micro-batch Scope（折中）：</strong>单次前向的 micro-batch 内均衡，直接对应当前 All-to-All 与 Grouped GEMM 的硬件负载。</li>
+    <li><strong>Global-batch Scope（最松）：</strong>允许代码 micro-batch 集中走代码专家，只要整个 global batch 平均下来均衡即可。换来质量改善，代价是 step 相对 micro-batch 变慢约 5.8%（依配置而异）。</li>
+    <li><strong>Device-level Balance Loss：</strong>只约束每张 GPU 的总负载均匀，允许卡内专家自由分化，减少对 LM 偏好的干预。</li>
+  </ul>
+  <p>
+    α 的调参法则：太小挡不住坍塌与热点拖慢；太大则辅助梯度淹没语言模型主梯度。建议从 <code>α = 1e-3</code> 出发做小步消融，
+    联合考察 held-out LM Loss、MaxVio 与真实 step time，绝不可单纯追求 Aux Loss 最低。
+  </p>
+</section>
+
+<section class="block" id="bias">
+  <div class="sec-head"><span class="sec-num">05</span><h2>Loss-Free Bias：只选人，不分钱，不传梯度</h2></div>
+  <p class="sec-sub">读完这节你应该能说清三条铁律，以及它与 Quantile Balancing 的分工。</p>
+  <div class="eq"><code>S = TopK(s + b, k)</code>　　<code>b_i ← b_i + η · sign(c̄ − c_i)</code></div>
+  <p>三条黄金铁律（面试极高频）：</p>
+  <ol>
+    <li><strong>只影响 Selection：</strong>选 Top-K 时把偏置 <code>b_i</code> 加在评分上。</li>
+    <li><strong>绝不进入 Mixture Weight：</strong>算最终混合权重 <code>q_i</code> 时必须用不含 <code>b_i</code> 的原始分数 <code>s_i</code>，防止均衡信号污染语义加权。</li>
+    <li><strong>不参与反向传播：</strong>b 不是可微参数，而是在每个 optimizer step 结束后按真实负载误差直接更新的闭环控制器。</li>
+  </ol>
+  <p>
+    手算更新方向：平均负载 <code>c̄ = 100</code>。热点专家收到 150，<code>c̄ − c_i = −50 &lt; 0</code>，sign 为 −1，<code>b_i</code> 下降 η，下步更难被选中；
+    冷门专家收到 50，<code>c̄ − c_i = +50 &gt; 0</code>，<code>b_i</code> 上升 η。注意这个更新不规定两者的最终混合权重变大还是变小。
+  </p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 400" width="100%" role="img" aria-label="Loss-Free Bias 控制回路图">
+      <rect class="svg-panel" x="10" y="10" width="880" height="380" rx="12"/>
+      <text class="svg-title" x="450" y="36" text-anchor="middle">Loss-Free Bias 的控制回路</text>
+
+      <rect class="svg-box" x="40" y="60" width="150" height="60" rx="8"/>
+      <text class="svg-label" x="115" y="84" text-anchor="middle">token x</text>
+      <text class="svg-small" x="115" y="102" text-anchor="middle">当前隐藏状态</text>
+
+      <path class="svg-arrow" d="M190 90 L230 90"/>
+      <path class="svg-arrow-head" d="M236 90 L227 85 L227 95 Z"/>
+
+      <rect class="svg-box" x="240" y="60" width="150" height="60" rx="8"/>
+      <text class="svg-label" x="315" y="84" text-anchor="middle">Router</text>
+      <text class="svg-mono" x="315" y="102" text-anchor="middle">s = W_r x</text>
+
+      <path class="svg-arrow" d="M390 90 L430 90"/>
+      <path class="svg-arrow-head" d="M436 90 L427 85 L427 95 Z"/>
+
+      <rect class="svg-box-accent" x="440" y="60" width="170" height="60" rx="8"/>
+      <text class="svg-label" x="525" y="84" text-anchor="middle">TopK(s + b, k)</text>
+      <text class="svg-small" x="525" y="102" text-anchor="middle">b 只在这里出现</text>
+
+      <path class="svg-arrow" d="M610 90 L650 90"/>
+      <path class="svg-arrow-head" d="M656 90 L647 85 L647 95 Z"/>
+
+      <rect class="svg-box" x="660" y="60" width="190" height="60" rx="8"/>
+      <text class="svg-label" x="755" y="84" text-anchor="middle">专家 E_i(x)</text>
+      <text class="svg-mono" x="755" y="102" text-anchor="middle">y = r Σ q_i E_i + y_s</text>
+
+      <path class="svg-arrow" d="M525 120 L525 160"/>
+      <path class="svg-arrow-head" d="M525 166 L520 157 L530 157 Z"/>
+      <text class="svg-small" x="545" y="145">q_i 用不含 b 的原始 s_i</text>
+
+      <rect class="svg-box" x="420" y="170" width="210" height="54" rx="8"/>
+      <text class="svg-label" x="525" y="192" text-anchor="middle">混合权重 q_i = s_i / Σ s_j</text>
+      <text class="svg-small" x="525" y="210" text-anchor="middle">b 不进入分钱环节</text>
+
+      <path class="svg-arrow" d="M420 197 L300 197 L300 240"/>
+      <path class="svg-arrow-head" d="M300 246 L295 237 L305 237 Z"/>
+
+      <rect class="svg-box-c1" x="180" y="252" width="240" height="54" rx="8"/>
+      <text class="svg-label" x="300" y="274" text-anchor="middle">统计真实计数 c_i</text>
+      <text class="svg-small" x="300" y="292" text-anchor="middle">expert 级 + GPU rank 级</text>
+
+      <path class="svg-arrow" d="M420 279 L500 279 L500 320"/>
+      <path class="svg-arrow-head" d="M500 326 L495 317 L505 317 Z"/>
+
+      <rect class="svg-box-c2" x="420" y="332" width="230" height="44" rx="8"/>
+      <text class="svg-label" x="535" y="352" text-anchor="middle">b_i ← b_i + η·sign(c̄ − c_i)</text>
+      <text class="svg-small" x="535" y="368" text-anchor="middle">每步结束后更新，FP32 存储</text>
+
+      <path class="svg-dash" d="M650 354 L790 354 L790 90 L610 90"/>
+      <path class="svg-arrow-head" d="M604 90 L613 85 L613 95 Z"/>
+      <text class="svg-small" x="795" y="230" transform="rotate(90 795 230)">下一步生效</text>
+    </svg>
+    <figcaption>图 1：b 只进入 Top-K 选择，不进入混合权重，也不参与反向传播（§2.4）。</figcaption>
+  </figure>
+  <p>
+    <strong>步长与控制器演化：</strong>固定步长 η 必须与专家总数、score 数值范围、负载波动速度匹配——超大专家数实验里经典值 <code>1e-3</code> 往往过粗而引发震荡。
+    业界衍生出零均值中心化 Sign（Moonlight / Trinity）、线性误差更新、AdamW 风格更新（ZAYA1-8B）与 PID 控制器（LongCat-Flash / ID Balancing）。
+    如果所有 <code>b_i</code> 一起漂移同一个常数，理论上不改变排序，但有限精度下会白白吃光尾数位宽，所以要做零均值中心化并强制 FP32 存储。
+  </p>
+  <p>
+    <strong>别误读 Loss-Free：</strong>DeepSeek-V3 虽然主打 batch-level 的 Loss-Free Bias，但仍配套一个极小的 sequence-wise aux loss（系数 1e-4）兜底，
+    防止极端单条序列完全坍塌到单个专家。两者是互补组合。
+  </p>
+  <p>
+    <strong>Quantile Balancing</strong> 是进阶路线：固定小步长面对分布突变追赶太慢，调大又容易震荡；
+    分位点法直接根据当前专家分数的分位点反推出满足目标负载的 bias 阈值，一步纠偏到位，代价是每专家排序或直方图统计的开销。
+    注意 Megatron 是在各 micro-batch 上求分位点后再聚合，<em>各 micro-batch 分位点的均值 ≠ 全局汇总池的真实分位点</em>；Kimi K3 则用 global-batch 直方图估计。
+  </p>
+</section>
+
+<section class="block" id="results">
+  <div class="sec-head"><span class="sec-num">06</span><h2>实验数字：先看口径，再看结论</h2></div>
+  <p class="sec-sub">读完这节你应该知道哪些数字能说明什么、不能说明什么。</p>
+  <div class="tbl-cap">表 1：失衡对吞吐的杀伤（§2.3）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>路由方式</th><th>吞吐（TFLOP/s）</th><th>相对 forced-even</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td>forced-even（强制均匀）</td><td>149.4</td><td>1.00×</td><td>仅系统诊断上界</td></tr>
+        <tr><td>forced-biased（强偏置失衡）</td><td>100.5</td><td>0.67×</td><td>仅系统诊断下界</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    近 1/3 的算力蒸发来自负载不均本身，与模型质量无关。这两个配置都只用于诊断，不是正式训练策略。
+  </p>
+
+  <div class="tbl-cap">表 2：5 路 120 步短实验的末 20 步中位吞吐（§2.4；原文称 5 路，下表转录有明确数值的 4 组）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>配置</th><th>吞吐（TFLOP/s）</th><th>读这个数时要注意</th></tr></thead>
+      <tbody>
+        <tr><td>Quantile</td><td>约 139</td><td>最终 LM loss 偏高；吞吐高不等于达同质量更快</td></tr>
+        <tr><td>Aux</td><td>约 125</td><td>常规基线</td></tr>
+        <tr><td>Quantile（EMA=0.9）</td><td>约 121</td><td>EMA 平滑带来滞后</td></tr>
+        <tr><td>Bias-only</td><td>约 99</td><td>该组混杂 Sigmoid 与旧 commit 的 BF16 counter 累加 bug</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    这组数字最容易被误读成“Quantile 完胜”。三个必须同时说出的限定：① 120 步时吞吐仍在爬升，曲线未进入稳态；
+    ② Bias-only 组混杂了 BF16 counter 的累积舍入 bug——BF16 尾数只有 7+1 = 8 bit，整数超过 2⁸ = 256 后 ULP 跳变为 2，
+    超过 256 个 micro-batch 累加 +1 会被直接舍入吞掉；③ 固定 commit 的 Quantile 暂不支持与 Aux Loss、Router Fusion 或 Group Limit 叠加。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>边界：五个容易越界的结论</h2></div>
+  <p class="sec-sub">读完这节你应该知道哪些话不能说。</p>
+  <ul>
+    <li><strong>Aux Loss 不是体检报告。</strong>它是可微的训练代理目标，可以被“概率打平”糊弄。判断真实均衡永远看实际 token 计数、MaxVio 与最忙 GPU rank。</li>
+    <li><strong>Loss-Free ≠ 零路由干预。</strong>零辅助梯度不等于零干预——b 依然在改变被选中的专家集合；它不进入混合权重，只改变「谁被选中」。</li>
+    <li><strong>短实验不能外推。</strong>120 步、单 seed、曲线未稳态的吞吐排名，不能等同于“达到相同验证集 Loss 的真实训练时间”。</li>
+    <li><strong>作用域越松不等于越好。</strong>global-batch 换来质量改善，但 step 相对 micro-batch 变慢约 5.8%，且该数字依配置而异，不可外推成固定常数。</li>
+    <li><strong>多模态总量均衡会掩盖单模态失衡。</strong>图文混合训练时总体负载看似完美，拆开可能是文本全挤前半专家、图像全挤后半专家。按模态分别维护独立 Bias 能强制各自均衡，但压缩了模态专属专家的自由度。</li>
+  </ul>
+  <p>
+    一句话收束：负载均衡的目标不是把 Aux Loss 压到最低，而是在 LM Loss、MaxVio 与真实 step time 三者之间找平衡。
+    任何只报 Aux Loss 的训练日志，都不足以证明路由是健康的。
+  </p>
+</section>
+
+<footer>
+  <div>MoE 负载均衡：Aux Loss 的盲区与 Loss-Free Bias</div>
+  <div class="src">
+    来源：飞书技术文档《MoE 训练手册详尽笔记｜Hugging Face 2026》（2026-11-05）· §2.2–§2.4（重点 §2.3–§2.4）<br>
+    原文对应：<a href="https://huggingface.co/spaces/huggingface/moe-blogpost" target="_blank" rel="noopener">Hugging Face MoE Blogpost</a> ·
+    延伸：<a href="https://arxiv.org/abs/2408.15664" target="_blank" rel="noopener">Auxiliary-Loss-Free Load Balancing</a> ·
+    <a href="https://arxiv.org/abs/2202.08906" target="_blank" rel="noopener">ST-MoE</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var counts = [200, 0, 0, 0];
+  var N = 4, T = 200, k = 1;
+  var sharp = 0.97;
+  var grid = document.getElementById('expertGrid');
+  var range = document.getElementById('sharpRange');
+  var sharpVal = document.getElementById('sharpVal');
+  var auxOut = document.getElementById('auxOut');
+  var vioOut = document.getElementById('vioOut');
+  var note = document.getElementById('blindNote');
+  if (!grid || !range || !sharpVal || !auxOut || !vioOut || !note) return;
+
+  var mean = T * k / N;
+  var vio = (Math.max.apply(null, counts) - mean) / mean;
+
+  function probs(s) {
+    var uniform = 1 / N;
+    var peak = sharp;
+    var rest = (1 - peak) / (N - 1);
+    var out = [];
+    for (var i = 0; i < N; i++) {
+      out.push(uniform * (1 - s) + (i === 0 ? peak : rest) * s);
+    }
+    return out;
+  }
+
+  function render() {
+    var s = Number(range.value) / 100;
+    var P = probs(s);
+    var aux = 0;
+    for (var i = 0; i < N; i++) {
+      aux += (counts[i] / (T * k)) * P[i];
+    }
+    aux *= N;
+
+    grid.innerHTML = counts.map(function (c, i) {
+      var cls = 'expert-cell' + (i === 0 ? ' hot' : ' cold');
+      return '<div class="' + cls + '">' +
+        '<div class="e-name">E' + i + '</div>' +
+        '<div class="e-count">' + c + '</div>' +
+        '<div class="e-p">P = ' + P[i].toFixed(2) + '</div>' +
+      '</div>';
+    }).join('');
+
+    sharpVal.textContent = Math.round(s * 100) + '%';
+    auxOut.textContent = aux.toFixed(2);
+    vioOut.textContent = vio.toFixed(2);
+
+    if (s < 0.05) {
+      note.innerHTML = '概率被打平：Aux Loss 显示 <strong>1.00</strong>，但真实负载是 100% → E0。这就是盲区。';
+    } else if (s > 0.95) {
+      note.innerHTML = '概率尖锐：Aux Loss 升到 <strong>' + aux.toFixed(2) + '</strong>，但真实负载从头到尾没变——MaxVio 始终是 3.00。';
+    } else {
+      note.innerHTML = '中间状态：Aux Loss 随概率尖锐度上升，MaxVio 恒定。它反映的是概率形状，不是分配结果。';
+    }
+  }
+
+  range.addEventListener('input', render);
+  render();
+})();
+</script>
+</body>
+</html>

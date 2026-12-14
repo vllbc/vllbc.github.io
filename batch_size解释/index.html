@@ -1,244 +1,103 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content="batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个 batch 是怎么从 global 流到一张 GPU 的」,再讲两条 micro-batch 切分路径(静态/动态),最后展开动态路径背后的 use_dynamic_bsz、_balance_batch、all_reduce(MAX) 同步等关键机制。\n">
-<title>batch_size 解释</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个 batch 是怎么从 global 流到一张 GPU 的」,再讲两条 micro-batch 切分路径(静态/动态),最后展开动态路径背后的 …">
+  <title>batch_size 解释 · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/batch_size%E8%A7%A3%E9%87%8A/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="batch_size 解释">
+  <meta property="og:description" content="batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个 batch 是怎么从 global 流到一张 GPU 的」,再讲两条 micro-batch 切分路径(静态/动态),最后展开动态路径背后的 …">
+  <meta property="og:url" content="https://blog.vllbc.top/batch_size%E8%A7%A3%E9%87%8A/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="batch_size 解释">
+  <meta name="twitter:description" content="batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个 batch 是怎么从 global 流到一张 GPU 的」,再讲两条 micro-batch 切分路径(静态/动态),最后展开动态路径背后的 …">
 
-<link rel="canonical" href="https://blog.vllbc.top/batch_size%E8%A7%A3%E9%87%8A/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="batch_size 解释">
-<meta property='og:description' content="batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个 batch 是怎么从 global 流到一张 GPU 的」,再讲两条 micro-batch 切分路径(静态/动态),最后展开动态路径背后的 use_dynamic_bsz、_balance_batch、all_reduce(MAX) 同步等关键机制。\n">
-<meta property='og:url' content='https://blog.vllbc.top/batch_size%E8%A7%A3%E9%87%8A/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='coding' /><meta property='article:tag' content='verl' /><meta property='article:published_time' content='2025-07-16T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-06-04T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="batch_size 解释">
-<meta name="twitter:description" content="batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个 batch 是怎么从 global 流到一张 GPU 的」,再讲两条 micro-batch 切分路径(静态/动态),最后展开动态路径背后的 use_dynamic_bsz、_balance_batch、all_reduce(MAX) 同步等关键机制。\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/verl/" style="background-color: hsl(322, 60%, 84%); color: hsl(322, 60%, 15%);">
-                Verl
-            </a>
-        
-            
-            
-            
-            <a href="/categories/coding/" style="background-color: hsl(47, 60%, 84%); color: hsl(47, 60%, 15%);">
-                Coding
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/batch_size%E8%A7%A3%E9%87%8A/">batch_size 解释</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2025-07-16T00:00:00Z'>2025-07-16</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 14 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <p>batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--moss"></i>系统与工程
+        </span><span class="mg-sep">·</span>
+          <time datetime="2025-07-16">2025.07.16</time><span class="mg-sep">·</span>
+          <span>更新 2026.06.04</span></div><h1 class="mg-article-head__title" id="mg-article-title">batch_size 解释</h1></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <p>batch_size 的复杂性来自 TP、DP、SP 三个维度的交织。本文先讲清楚「一个
 batch 是怎么从 global 流到一张 GPU 的」,再讲两条 micro-batch
 切分路径(静态/动态),最后展开动态路径背后的
 <code>use_dynamic_bsz</code>、<code>_balance_batch</code>、<code>all_reduce(MAX)</code>
@@ -311,17 +170,19 @@ dispatch, 而不是先 dispatch 然后再交给 Worker
 重复样本。这样做的目的是如果先分片的话, 有可能 batch_size 小于
 world_size (对我来说基本不可能), 导致不能正确切分, 如果是先 repeat
 的话就可以了。</p>
-<p>因此对于 Rollout: -
-<strong>全局</strong>:<code>train_batch_size * n</code> 个 prompts, 输出
-<code>train_batch_size * n</code> 个 prompts + responses。 -
-<strong>单卡</strong>: 输入
+<p>因此对于 Rollout:</p>
+<ul>
+<li><strong>全局</strong>:<code>train_batch_size * n</code> 个 prompts,
+输出 <code>train_batch_size * n</code> 个 prompts + responses。</li>
+<li><strong>单卡</strong>: 输入
 <code>train_batch_size * n / world_size</code> 个 prompts, 进行前处理为
 <span class="math inline">\(\frac{train\_batch\_size \cdot
 n}{world\_size} \cdot tp\_size\)</span> 个 prompts, 然后进行推理, 得到
 <span class="math inline">\(\frac{train\_batch\_size \cdot
 n}{world\_size} \cdot tp\_size\)</span> 个 prompts+responses,
 再进行后处理, 输出 <code>train_batch_size * n / world_size</code> 个
-prompts+responses。</p>
+prompts+responses。</li>
+</ul>
 <h2 id="actor">Actor</h2>
 <p>与 Actor 有关的参数为 <code>ppo_mini_batch_size</code>(决定一批
 experience
@@ -365,7 +226,7 @@ prompt batch</strong>, 而 <code>ppo_micro_batch_per_gpu</code>
 <p>上面四节都把 batch 视为按”条数”切分, 但实际 verl
 训练侧有<strong>两条切分路径</strong>, 由 <code>use_dynamic_bsz</code>
 二选一:</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 25%" />
@@ -394,7 +255,7 @@ prompt batch</strong>, 而 <code>ppo_micro_batch_per_gpu</code>
 <td>KK 算法平衡 token 总数</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h2 id="三层-batch-概念">三层 batch 概念</h2>
 <p>先看清”batch size”这个词在不同位置的含义, 数据从一步训练流到一张 GPU
 经过三层:</p>
@@ -405,11 +266,14 @@ alt="verl 三层 batch + 两层 KK 平衡" />
 <figcaption aria-hidden="true">verl 三层 batch + 两层 KK
 平衡</figcaption>
 </figure>
-<p>verl 在数据流上做了<strong>两层 KK 平衡</strong>: - <strong>第 1 层
-(默认开, <code>trainer.balance_batch=True</code>)</strong>: single
-controller 跨 DP rank 全局重排, 在 <code>_balance_batch</code> 中做一次
-KK。 - <strong>第 2 层 (要开 <code>use_dynamic_bsz</code>)</strong>:
-每个 rank 内切 micro-batch 时再做一次 KK, 按 token 预算打包。</p>
+<p>verl 在数据流上做了<strong>两层 KK 平衡</strong>:</p>
+<ul>
+<li><strong>第 1 层 (默认开,
+<code>trainer.balance_batch=True</code>)</strong>: single controller 跨
+DP rank 全局重排, 在 <code>_balance_batch</code> 中做一次 KK。</li>
+<li><strong>第 2 层 (要开 <code>use_dynamic_bsz</code>)</strong>: 每个
+rank 内切 micro-batch 时再做一次 KK, 按 token 预算打包。</li>
+</ul>
 <h2 id="路径-a-静态切分-默认">路径 A: 静态切分 (默认)</h2>
 <p>关键参数: <code>ppo_micro_batch_size_per_gpu</code> /
 <code>log_prob_micro_batch_size_per_gpu</code>。逻辑非常简单,
@@ -425,13 +289,17 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb3-1"><a hr
 <span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    micro_batches <span class="op">=</span> tu.chunk_tensordict(</span>
 <span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>        data, total_data_size <span class="op">//</span> (micro_batch_size_per_gpu <span class="op">*</span> force_group_size)</span>
 <span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>    )</span></code></pre></div>
-<p>特性: - <strong>条数固定</strong>: 每个 micro-batch 恰好
-<code>micro_batch_size_per_gpu</code> 条样本, 无论它们多长。 -
-<strong>显存不可控</strong>: 极端情况一个 micro-batch 全是长样本, token
-总数远超预期, OOM。 - <strong>DP 间天然对齐</strong>: 每张卡的
-micro-batch 数完全一致, FSDP/Megatron 的集合通信节奏天然同步。 -
-<strong>失衡浪费算力</strong>: 短样本 padding 到 batch 里最长那条,
-长样本拉低吞吐, GPU 利用率低。</p>
+<p>特性:</p>
+<ul>
+<li><strong>条数固定</strong>: 每个 micro-batch 恰好
+<code>micro_batch_size_per_gpu</code> 条样本, 无论它们多长。</li>
+<li><strong>显存不可控</strong>: 极端情况一个 micro-batch 全是长样本,
+token 总数远超预期, OOM。</li>
+<li><strong>DP 间天然对齐</strong>: 每张卡的 micro-batch 数完全一致,
+FSDP/Megatron 的集合通信节奏天然同步。</li>
+<li><strong>失衡浪费算力</strong>: 短样本 padding 到 batch 里最长那条,
+长样本拉低吞吐, GPU 利用率低。</li>
+</ul>
 <h2 id="路径-b-动态切分-use_dynamic_bsztrue">路径 B: 动态切分
 (<code>use_dynamic_bsz=True</code>)</h2>
 <p>关键参数: <code>ppo_max_token_len_per_gpu</code>。不再按条数切,
@@ -536,7 +404,7 @@ token 总数推高。这是为什么 log 里
 <hr />
 <h1 id="use_dynamic_bsz-数据流">use_dynamic_bsz 数据流</h1>
 <h2 id="参数定义与作用">参数定义与作用</h2>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 50%" />
 <col style="width: 50%" />
@@ -571,7 +439,7 @@ flash_attn_varlen 使用</td>
 <td>每个 GPU 上的 micro batch 大小 (梯度累积的基本单位)</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h2 id="compute_log_prob-阶段-推理-计算-log-prob">compute_log_prob 阶段
 (推理 / 计算 log prob)</h2>
 <pre><code>输入数据 (DataProto)
@@ -739,11 +607,15 @@ alt="同一组 8 条样本的两种 micro-batch 切法" />
 <figcaption aria-hidden="true">同一组 8 条样本的两种 micro-batch
 切法</figcaption>
 </figure>
-<p><strong>观察</strong>: - <strong>静态切分</strong> (按条数 2): 4
-个桶, token 数 [7300, 5200, 11500, 9000], 极差 2.21×, 其中 mb3 已经接近
-budget 13312。预算线再低一点就会触发 OOM。 - <strong>动态切分</strong>
-(按 token 预算 13312): 3 个桶, token 数 [11300, 11200, 10500], 极差
-1.08×, 每桶都接近 budget, 没有浪费也没有 OOM 风险。</p>
+<p><strong>观察</strong>:</p>
+<ul>
+<li><strong>静态切分</strong> (按条数 2): 4 个桶, token 数 [7300, 5200,
+11500, 9000], 极差 2.21×, 其中 mb3 已经接近 budget
+13312。预算线再低一点就会触发 OOM。</li>
+<li><strong>动态切分</strong> (按 token 预算 13312): 3 个桶, token 数
+[11300, 11200, 10500], 极差 1.08×, 每桶都接近 budget, 没有浪费也没有 OOM
+风险。</li>
+</ul>
 <hr />
 <h1 id="dp-维度同步-从各算各的到整齐划一">DP 维度同步:
 从「各算各的」到「整齐划一」</h1>
@@ -814,7 +686,7 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb15-1"><a h
 <span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a><span class="co"># 动态 batch size 模式</span></span>
 <span id="cb15-6"><a href="#cb15-6" aria-hidden="true" tabindex="-1"></a>loss <span class="op">=</span> policy_loss <span class="op">*</span> (<span class="bu">len</span>(data) <span class="op">/</span> ppo_mini_batch_size)  <span class="co"># 按实际样本数比例缩放</span></span></code></pre></div>
 <h2 id="参数配合使用的典型场景">参数配合使用的典型场景</h2>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>场景</th>
@@ -861,11 +733,11 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb15-1"><a h
 <td>序列并行支持超长序列训练</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <hr />
 <h1 id="参数生效速查表">参数生效速查表</h1>
 <p>遇到”我设了这个参数怎么没用”的时候回来看一眼。</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 25%" />
@@ -924,7 +796,7 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb15-1"><a h
 <td>vLLM 引擎参数, 跟训练侧切分无关</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <hr />
 <h1 id="总结">总结</h1>
 <ol type="1">
@@ -992,198 +864,90 @@ Hangs during vllm rollout</a></li>
 <li>[[device_mesh]] — DP/TP/SP 维度</li>
 </ul>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/coding/">Coding</a>
-        
-            <a href="/tags/verl/">Verl</a>
-        
-    </section>
-
-
-    <section class="article-lastmod inline-meta">
-        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-        <span>
-            最后更新于 2026-06-04
-        </span>
-    </section></footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/dataproto/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">DataProto</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/coding/">#coding</a><a href="/tags/verl/">#verl</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/ring-all-reduce/">ring-all-reduce</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/britebootstrapping-reinforced-thinking-process-to-enhance-language-model-reasoning/">BRiTE：Bootstrapping Reinforced Thinking Process to Enhance Language Model Reasoning</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#fsdp_worker-初始化时的-batch_size-处理">fsdp_worker 初始化时的
+batch_size 处理</a></li><li class="mg-toc-lvl-2"><a href="#rollout">Rollout</a></li><li class="mg-toc-lvl-2"><a href="#actor">Actor</a></li><li class="mg-toc-lvl-2"><a href="#ppo-流程">ppo 流程</a></li><li class="mg-toc-lvl-2"><a href="#三层-batch-概念">三层 batch 概念</a></li><li class="mg-toc-lvl-2"><a href="#路径-a-静态切分-默认">路径 A: 静态切分 (默认)</a></li><li class="mg-toc-lvl-2"><a href="#路径-b-动态切分-use_dynamic_bsztrue">路径 B: 动态切分 (use_dynamic_bsz=True)</a></li><li class="mg-toc-lvl-2"><a href="#演示-16-条样本下发到-4-个-dp-rank">演示: 16 条样本下发到 4 个 DP
+rank</a></li><li class="mg-toc-lvl-2"><a href="#参数定义与作用">参数定义与作用</a></li><li class="mg-toc-lvl-2"><a href="#compute_log_prob-阶段-推理-计算-log-prob">compute_log_prob 阶段
+(推理 / 计算 log prob)</a></li><li class="mg-toc-lvl-2"><a href="#update_policy-阶段-ppo-训练">update_policy 阶段 (PPO 训练)</a></li><li class="mg-toc-lvl-2"><a href="#关键关系图">关键关系图</a></li><li class="mg-toc-lvl-2"><a href="#动态批处理-use_dynamic_bsz">动态批处理 (use_dynamic_bsz)</a></li><li class="mg-toc-lvl-2"><a href="#移除-padding-use_remove_padding">移除 Padding (use_remove_padding)</a></li><li class="mg-toc-lvl-2"><a href="#序列并行-ulysses_sequence_parallel_size-1">序列并行 (ulysses_sequence_parallel_size &gt; 1)</a></li><li class="mg-toc-lvl-2"><a href="#梯度累积关系">梯度累积关系</a></li><li class="mg-toc-lvl-2"><a href="#参数配合使用的典型场景">参数配合使用的典型场景</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/init_workers%E8%AF%A6%E8%A7%A3/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">init_workers详解</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/ray%E5%89%8D%E7%BD%AE%E7%9F%A5%E8%AF%86/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">ray前置知识</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#fsdp_worker-初始化时的-batch_size-处理">fsdp_worker 初始化时的
+batch_size 处理</a></li><li class="mg-toc-lvl-2"><a href="#rollout">Rollout</a></li><li class="mg-toc-lvl-2"><a href="#actor">Actor</a></li><li class="mg-toc-lvl-2"><a href="#ppo-流程">ppo 流程</a></li><li class="mg-toc-lvl-2"><a href="#三层-batch-概念">三层 batch 概念</a></li><li class="mg-toc-lvl-2"><a href="#路径-a-静态切分-默认">路径 A: 静态切分 (默认)</a></li><li class="mg-toc-lvl-2"><a href="#路径-b-动态切分-use_dynamic_bsztrue">路径 B: 动态切分 (use_dynamic_bsz=True)</a></li><li class="mg-toc-lvl-2"><a href="#演示-16-条样本下发到-4-个-dp-rank">演示: 16 条样本下发到 4 个 DP
+rank</a></li><li class="mg-toc-lvl-2"><a href="#参数定义与作用">参数定义与作用</a></li><li class="mg-toc-lvl-2"><a href="#compute_log_prob-阶段-推理-计算-log-prob">compute_log_prob 阶段
+(推理 / 计算 log prob)</a></li><li class="mg-toc-lvl-2"><a href="#update_policy-阶段-ppo-训练">update_policy 阶段 (PPO 训练)</a></li><li class="mg-toc-lvl-2"><a href="#关键关系图">关键关系图</a></li><li class="mg-toc-lvl-2"><a href="#动态批处理-use_dynamic_bsz">动态批处理 (use_dynamic_bsz)</a></li><li class="mg-toc-lvl-2"><a href="#移除-padding-use_remove_padding">移除 Padding (use_remove_padding)</a></li><li class="mg-toc-lvl-2"><a href="#序列并行-ulysses_sequence_parallel_size-1">序列并行 (ulysses_sequence_parallel_size &gt; 1)</a></li><li class="mg-toc-lvl-2"><a href="#梯度累积关系">梯度累积关系</a></li><li class="mg-toc-lvl-2"><a href="#参数配合使用的典型场景">参数配合使用的典型场景</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/verl%E6%80%BB%E4%BD%93%E6%A6%82%E8%A7%88/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">verl总体概览</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/reward_mananger/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">reward_mananger</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
 
-
-
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
-
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
-    }
-</script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
-    </body>
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script></body>
 </html>

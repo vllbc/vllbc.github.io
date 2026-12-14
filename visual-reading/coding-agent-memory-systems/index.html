@@ -1,0 +1,444 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 6.25 | §8.2 | 16/256*100 |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-12">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coding Agent Memory：五类记忆与两条流水线</title>
+<meta name="description" content="Coding Agent 记忆机制精读：工作记忆、指令记忆、语义记忆、情节记忆、程序性记忆五类边界，Claude Code 在线笔记与 Codex 异步两阶段蒸馏的架构差异，写入门控、分层披露与安全边界。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-c1{fill:var(--c1-soft);stroke:var(--c1);stroke-width:1.1}
+.flow .svg-box-c2{fill:var(--c2-soft);stroke:var(--c2);stroke-width:1.1}
+.flow .svg-box-c3{fill:var(--c3-soft);stroke:var(--c3);stroke-width:1.1}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:9.5px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.2;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.case-btn{display:block;width:100%;text-align:left;padding:10px 14px;margin:8px 0;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);color:var(--text);font-size:12.5px;line-height:1.6;cursor:pointer;font-family:inherit}
+.case-btn:hover{border-color:var(--border-strong)}
+.case-btn.active{border-color:var(--accent);background:var(--accent-soft)}
+.gate-step{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--border);font-size:12.5px;line-height:1.7}
+.gate-step:last-child{border-bottom:0}
+.gate-q{color:var(--text-soft);min-width:180px;font-size:11.5px}
+.gate-a{color:var(--text)}
+.gate-a.yes{color:var(--c3);font-weight:600}
+.gate-a.no{color:var(--accent);font-weight:600}
+.verdict{font-size:13px;line-height:1.8;margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 8px 8px 0}
+.verdict.ok{border-left-color:var(--c3);background:var(--c3-soft)}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .gate-q{min-width:120px}
+  .flow .svg-small{font-size:10px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">Agent Memory · 五类与两条流水线</div>
+    <nav>
+      <a href="#problem">三者混淆</a>
+      <a href="#prior">五类记忆</a>
+      <a href="#method">两条路线</a>
+      <a href="#gate">写入门控</a>
+      <a href="#arch">架构对比</a>
+      <a href="#results">参数与默认值</a>
+      <a href="#limits">边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>Coding Agent · Memory · 上下文工程</span>
+  <h1>Coding Agent Memory：五类记忆，两条完全不同的流水线</h1>
+  <p class="hero-sub">
+    Coding Agent 的记忆主要是外部、非参数化的上下文持久化、写入门控与按需渐进召回，不是每轮修改模型权重。
+    Claude Code 走的是在线自维护的“项目笔记 + 目录”，Codex 走的是异步两阶段蒸馏 + Git Diff 增量整合。两者都靠分层披露控制启动成本，但开关默认值、写入时机与整合机制完全不同。
+  </p>
+  <div class="meta">
+    <span>Coding Agent · 2026-11</span>
+    <a href="https://www.anthropic.com/research/components-of-agent-memory" target="_blank" rel="noopener">The components of agent memory ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    <strong>先分清三件事：</strong>上下文压缩（Compaction）≠ 长期记忆抽取（Auto Memory）≠ 会话日志持久化（Session History）。
+    把三者混为一谈，就会出现“我明明压缩了上下文，为什么它还记不住”的困惑。
+  </p>
+  <p>
+    <strong>五类记忆：</strong>Working（当前 context window）、Instruction（CLAUDE.md / AGENTS.md）、Semantic（跨任务经验）、
+    Episodic（某次任务的原始轨迹与摘要）、Procedural（可复用的 skill / checklist / 脚本）。每类的载体、生命周期与读取时机都不同。
+  </p>
+  <p>
+    <strong>两条路线：</strong>Claude Code 在会话进行中由模型自主读写 <code>MEMORY.md</code> 索引与 topic files，启动只加载索引前 200 行或 25 KB；
+    Codex 则等会话冷却 6 小时后，Phase 1 逐条 rollout 提取、Phase 2 用全局锁 + Git-style diff 整合，本地默认关闭。
+  </p>
+  <p>
+    <strong>最重要的两条纪律：</strong>写入门控（No-op Gate）与检索同等重要——没价值的经历不保存，否则垃圾日志毒害未来推理；
+    记忆不是安全护栏——写在 Markdown 里的规则只是上下文，强制红线必须靠 Hooks、权限与工具层拦截。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§4.4">200<small>行</small></div>
+      <div class="k">Claude Code 启动时自动加载 MEMORY.md 的行数上限；与 25 KB 先到为准</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§8.2">6<small>小时</small></div>
+      <div class="k">Codex 的 Idle Window：会话至少空闲这么久才进入提取候选</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§8.2">30<small>天</small></div>
+      <div class="k">Codex 的 rollout 年龄窗口与未使用窗口；超过则失去提取或整合候选资格</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>Compaction、Session History、Auto Memory 是三件事</h2></div>
+  <p class="sec-sub">读完这节你应该能对任何一个“Agent 记不住”的问题，先判断它属于哪一层。</p>
+  <p>
+    <strong>Compaction（上下文压缩）</strong>解决的是“桌子满了怎么办”：当 context window 接近上限，把旧内容总结成便签，腾出空间继续当前任务。
+    它改变的是当前会话的可见内容，不产生跨会话的长期记忆。
+  </p>
+  <p>
+    <strong>Session History（会话历史）</strong>是“这次会话发生过什么”的原始日志：用户消息、工具调用、命令输出。它可以被回放、被审计，
+    但不会自动变成下次会话的行为指导。
+  </p>
+  <p>
+    <strong>Auto Memory（自动记忆）</strong>是从多次工作中提炼出的、跨会话生效的经验与偏好。它有独立的存储位置、独立的写入时机、独立的召回机制。
+  </p>
+  <p>
+    三者的边界用一句话概括：压缩是“为了继续”，历史是“为了回溯”，记忆是“为了下次做得更好”。混用会导致两类错误——
+    以为压缩能替代记忆（下次会话从零开始），或以为历史就是记忆（把大量原始日志当经验注入，浪费 token 且引入噪声）。
+  </p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>五类记忆：办公桌类比</h2></div>
+  <p class="sec-sub">读完这节你应该能把任意一份 Agent 记忆文件归入五类之一。</p>
+  <div class="tbl-cap">表 1：Coding Agent 的五类记忆（§1）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>类型</th><th>办公桌类比</th><th>典型载体</th><th>解决什么</th></tr></thead>
+      <tbody>
+        <tr><td>Working</td><td>眼前摊开的文件；桌子满了写便签（Compaction）</td><td>context window</td><td>当前任务如何在 token budget 内保持有效</td></tr>
+        <tr><td>Instruction</td><td>贴在工位墙上的团队红线手册，人写的，每天必看</td><td>CLAUDE.md / AGENTS.md / .claude/rules/</td><td>必须遵循的固定约定、测试命令与红线</td></tr>
+        <tr><td>Semantic / Learned</td><td>自己整理的避坑笔记本，跨任务通用</td><td>Memory files（启动摘要 + 按需读取）</td><td>长期稳定的经验、不在代码里写的偏好与决策</td></tr>
+        <tr><td>Episodic</td><td>过去的工单与聊天回放，留底备查</td><td>原始 JSONL rollout、rollout_summaries/</td><td>上次到底发生了什么；保留可审计证据</td></tr>
+        <tr><td>Procedural</td><td>沉淀下来的标准排障 SOP 脚本</td><td>skills/&lt;name&gt;/SKILL.md、checklist、script</td><td>类似问题怎么做；不仅知道，还能直接指导行动</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    一个常见误判：把 Instruction 当成 Auto Memory。CLAUDE.md 与 AGENTS.md 是人主动编写、跨会话生效的稳定指令，
+    它的价值在于“人已经想清楚了”；Auto Memory 是 Agent 从经历中自己提炼的，价值在于“人没写但确实有用”。
+    两者混写会导致规则被自动生成的内容稀释。
+  </p>
+  <p>
+    另一个纪律：Semantic Memory 不等于代码库本身。代码能实时查到的事实，通常更应以源码为准——记忆里写“这个函数在 foo.py”，
+    不如每次直接读源码。记忆应该保存的是“代码本身不包含的信息”：决策原因、用户偏好、避坑经验。
+  </p>
+</section>
+
+<section class="block" id="method">
+  <div class="sec-head"><span class="sec-num">03</span><h2>两条路线：在线笔记 vs 异步蒸馏</h2></div>
+  <p class="sec-sub">读完这节你应该能说清两者在写入时机、整合方式与默认开关上的差异。</p>
+
+  <div class="card">
+    <div class="card-head"><span class="pill p1">Claude Code</span><h4>项目笔记 + 目录，在线自维护</h4></div>
+    <div class="sub">
+      会话进行期间，模型可以读写 <code>~/.claude/projects/&lt;project&gt;/memory/</code> 下的文件：<code>MEMORY.md</code> 是索引，
+      每个 topic file 带 YAML frontmatter 的 <code>type</code>（user / feedback / project / reference）。
+      启动时只自动加载索引前 200 行或前 25 KB，topic 细节由模型在需要时用常规文件工具读取。
+      同一 git repo 的 worktree 与子目录共享记忆目录；未配置同步时这是机器本地的记忆。
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pill p2">Codex</span><h4>异步两阶段蒸馏 + Git Diff</h4></div>
+    <div class="sub">
+      本地默认关闭。开启后，历史会话在后台轮次被处理：Phase 0 做资格筛选与任务认领（非 ephemeral、非 subagent、state DB 可用），
+      Phase 1 对每条 rollout 做结构化提取（<code>raw_memory</code> + <code>rollout_summary</code> + 可选 <code>rollout_slug</code>），
+      Phase 2 用单个全局锁做 dedup / merge / conflict resolution / pruning / indexing，产物是
+      <code>memory_summary.md</code>（启动注入）、<code>MEMORY.md</code>（可 grep 的知识手册）与 <code>skills/</code>。
+    </div>
+  </div>
+
+  <p>
+    两者最本质的差异是<strong>写入时机</strong>：Claude Code 在会话中即时写，Codex 等会话冷却后再提取。
+    Codex 的 6 小时 Idle Window 解决的是一个具体问题——一次任务结束前可能还有用户纠正，立即保存会把半成品固化成长期记忆。
+  </p>
+  <p>
+    第二个差异是<strong>整合粒度</strong>：Claude Code 由模型自主维护索引，没有公开的确定性排序公式；
+    Codex 有明确的 <code>usage_count</code> 排序、<code>max_unused_days</code> 窗口与 Git-style diff。
+    把 Claude Code 的写入机制理解成“模型驱动的语义门控”，比声称它用了某个固定评分公式更准确。
+  </p>
+</section>
+
+<section class="block" id="gate">
+  <div class="sec-head"><span class="sec-num">04</span><h2>写入门控：四条候选事实，四种结局</h2></div>
+  <p class="sec-sub">读完这节你应该能在 30 秒内判断一条信息该不该写进记忆。</p>
+  <div class="sim">
+    <div id="caseList"></div>
+    <div id="gateSteps"></div>
+    <div class="verdict" id="verdict"></div>
+    <p class="sim-note">
+      判定流程取自 §4.3 的公开描述与 Codex Phase 1 的 No-op Gate 模板，四步顺序为合理抽象，不是厂商源码。
+      type 分类（user / feedback / project / reference）为 Claude Code 公开的 frontmatter 类别。
+    </p>
+    <details class="handcalc">
+      <summary>四步门控的原始顺序</summary>
+      <div class="details-body">
+        <p>① 未来会改变 Agent 行为吗？否 → 不写。</p>
+        <p>② CLAUDE.md / AGENTS.md 已包含了吗？是 → 不重复写。</p>
+        <p>③ 能直接从代码或 Git 获得吗？是 → 优先读源信息，不写。</p>
+        <p>④ 选择 user / feedback / project / reference，更新 topic file 与索引。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="block" id="arch">
+  <div class="sec-head"><span class="sec-num">05</span><h2>架构对比：一条在线回路，一条离线流水线</h2></div>
+  <p class="sec-sub">读完这节你应该能画出两者的数据流向与产物落点。</p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 470" width="100%" role="img" aria-label="Claude Code 与 Codex 记忆架构对比">
+      <rect class="svg-panel" x="10" y="10" width="880" height="450" rx="12"/>
+
+      <text class="svg-title" x="230" y="36" text-anchor="middle">Claude Code：在线自维护</text>
+      <text class="svg-title" x="670" y="36" text-anchor="middle">Codex：异步两阶段</text>
+
+      <rect class="svg-box-c1" x="30" y="52" width="180" height="50" rx="7"/>
+      <text class="svg-label" x="120" y="73" text-anchor="middle">当前会话</text>
+      <text class="svg-small" x="120" y="90" text-anchor="middle">Context Builder 组装</text>
+
+      <rect class="svg-box" x="240" y="52" width="180" height="50" rx="7"/>
+      <text class="svg-label" x="330" y="73" text-anchor="middle">CLAUDE.md / Rules</text>
+      <text class="svg-small" x="330" y="90" text-anchor="middle">人工编写，每次加载</text>
+
+      <rect class="svg-box-accent" x="30" y="130" width="390" height="58" rx="7"/>
+      <text class="svg-label" x="225" y="152" text-anchor="middle">MEMORY.md 索引（前 200 行 / 25 KB）</text>
+      <text class="svg-small" x="225" y="172" text-anchor="middle">启动只装目录；topic files 按需用文件工具读取</text>
+
+      <path class="svg-arrow" d="M120 102 L120 124"/>
+      <path class="svg-arrow-head" d="M120 130 L115 121 L125 121 Z"/>
+      <path class="svg-arrow" d="M330 102 L330 124"/>
+      <path class="svg-arrow-head" d="M330 130 L325 121 L335 121 Z"/>
+
+      <path class="svg-arrow" d="M225 188 L225 214"/>
+      <path class="svg-arrow-head" d="M225 220 L220 211 L230 211 Z"/>
+
+      <rect class="svg-box" x="30" y="220" width="390" height="52" rx="7"/>
+      <text class="svg-label" x="225" y="242" text-anchor="middle">会话中：模型自主读写 topic files</text>
+      <text class="svg-small" x="225" y="260" text-anchor="middle">type: user / feedback / project / reference</text>
+
+      <path class="svg-arrow" d="M225 272 L225 296"/>
+      <path class="svg-arrow-head" d="M225 302 L220 293 L230 293 Z"/>
+
+      <rect class="svg-box-c3" x="30" y="308" width="390" height="50" rx="7"/>
+      <text class="svg-label" x="225" y="329" text-anchor="middle">维护索引，旧记忆默认长期保留</text>
+      <text class="svg-small" x="225" y="346" text-anchor="middle">transcript 可清理，auto-memory 不随之删除</text>
+
+      <rect class="svg-box-c1" x="480" y="52" width="180" height="50" rx="7"/>
+      <text class="svg-label" x="570" y="73" text-anchor="middle">历史 rollout</text>
+      <text class="svg-small" x="570" y="90" text-anchor="middle">30 天年龄窗口内</text>
+
+      <rect class="svg-box" x="690" y="52" width="180" height="50" rx="7"/>
+      <text class="svg-label" x="780" y="73" text-anchor="middle">AGENTS.md</text>
+      <text class="svg-small" x="780" y="90" text-anchor="middle">人工规则，默认约 32 KiB 限额</text>
+
+      <path class="svg-arrow" d="M570 102 L570 124"/>
+      <path class="svg-arrow-head" d="M570 130 L565 121 L575 121 Z"/>
+
+      <rect class="svg-box-c2" x="480" y="130" width="390" height="50" rx="7"/>
+      <text class="svg-label" x="675" y="151" text-anchor="middle">Phase 0：资格筛选 + claim / lease</text>
+      <text class="svg-small" x="675" y="169" text-anchor="middle">非 ephemeral · 非 subagent · 空闲 ≥ 6 小时</text>
+
+      <path class="svg-arrow" d="M675 180 L675 204"/>
+      <path class="svg-arrow-head" d="M675 210 L670 201 L680 201 Z"/>
+
+      <rect class="svg-box-c2" x="480" y="210" width="390" height="50" rx="7"/>
+      <text class="svg-label" x="675" y="231" text-anchor="middle">Phase 1：逐 rollout 提取（可并发）</text>
+      <text class="svg-small" x="675" y="249" text-anchor="middle">No-op Gate · raw_memory + rollout_summary · redaction</text>
+
+      <path class="svg-arrow" d="M675 260 L675 284"/>
+      <path class="svg-arrow-head" d="M675 290 L670 281 L680 281 Z"/>
+
+      <rect class="svg-box-accent" x="480" y="290" width="390" height="50" rx="7"/>
+      <text class="svg-label" x="675" y="311" text-anchor="middle">Phase 2：全局单锁 + Git-style diff</text>
+      <text class="svg-small" x="675" y="329" text-anchor="middle">dedup / merge / 冲突消解 / 剪枝 / 索引</text>
+
+      <path class="svg-arrow" d="M675 340 L675 364"/>
+      <path class="svg-arrow-head" d="M675 370 L670 361 L680 361 Z"/>
+
+      <rect class="svg-box-c3" x="480" y="370" width="390" height="50" rx="7"/>
+      <text class="svg-label" x="675" y="391" text-anchor="middle">memory_summary.md · MEMORY.md · skills/</text>
+      <text class="svg-small" x="675" y="409" text-anchor="middle">启动注入摘要；知识手册按需 grep；成熟流程升为 skill</text>
+
+      <path class="svg-arrow-head" d="M480 395 L470 390 L470 400 Z"/>
+      <text class="svg-small" x="450" y="440" text-anchor="middle">右边产物回到未来会话；左边索引在下一轮启动时重新加载</text>
+    </svg>
+    <figcaption>图 1：Claude Code 的在线回路与 Codex 的离线流水线（§2–§10）。注意 Codex 的 raw_memories.md 是整合输入，不是最终产物。</figcaption>
+  </figure>
+</section>
+
+<section class="block" id="results">
+  <div class="sec-head"><span class="sec-num">06</span><h2>参数与默认值：两边的差异在哪里</h2></div>
+  <p class="sec-sub">读完这节你应该能说出哪些是官方默认、哪些只是可配置阈值。</p>
+  <div class="tbl-cap">表 2：Codex 本地默认参数（§8.2，版本可能变化）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>配置项</th><th>默认值</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td>max_rollout_age_days</td><td>30 天</td><td>超过该年龄的线程不作为新提取候选</td></tr>
+        <tr><td>min_rollout_idle_hours</td><td>6 小时</td><td>避免处理仍活跃或刚发生的会话</td></tr>
+        <tr><td>max_rollouts_per_startup</td><td>16</td><td>单次启动处理候选上限</td></tr>
+        <tr><td>max_raw_memories_for_consolidation</td><td>256</td><td>整合阶段保留的原始 memory 数量上限</td></tr>
+        <tr><td>max_unused_days</td><td>30 天</td><td>超过未使用窗口的 memory 失去整合候选资格</td></tr>
+        <tr><td>min_rate_limit_remaining_percent</td><td>25%</td><td>低于剩余额度阈值时可跳过生成</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    注意“候选资格”不等于“物理删除”：<code>max_unused_days</code> 只决定是否进入整合候选，不能笼统说超过 30 天就立即删掉所有记忆。
+    单次启动最多处理 16 条，相对 256 条的整合池只有 6.25%——这个比例说明提取是细水长流，不是一次全量重读。
+  </p>
+  <p>
+    两者默认开关也不同：Claude Code 常规本地 Auto Memory 默认开启，Codex 本地 Memories 默认关闭、需要手动启用。
+    这个差异直接影响“为什么我的 Codex 不记事”这类问题的排查方向。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>边界：记忆能做什么，不能做什么</h2></div>
+  <p class="sec-sub">读完这节你应该知道哪些期待本身就不该交给记忆。</p>
+  <ul>
+    <li><strong>记忆不是安全护栏。</strong>写在 Markdown 里的规则只是影响模型行为的上下文，不是强制策略。必须确保执行的操作要用 hooks、权限与工具层拦截兜底。</li>
+    <li><strong>记忆不是权重更新。</strong>它不改变模型参数，只改变下次会话可见的上下文。所以“模型学会了”这个说法在记忆语境里是比喻，不是字面意义。</li>
+    <li><strong>不能把未验证的推测当事实。</strong>Codex 的公开模板明确把 assistant 的自我陈述列为不可当已验证事实的来源；用户消息与工具验证证据的优先级更高。</li>
+    <li><strong>Write-time Gate 与检索同等重要。</strong>没价值的经历应当不保存。一次性问题、应重新查询的实时数据、无迁移结论的“执行了测试”、未采纳的方案，都不该进记忆库。</li>
+    <li><strong>Wiki 式记忆有膨胀反模式。</strong>Anthropic 官方研究提到“1:1 帝国地图”陷阱：试图为每条原始记录建一条对应条目，最终体积失控、检索质量下降。记忆表征应该压缩，不是镜像。</li>
+    <li><strong>厂商没有公开固定的评分公式。</strong>Claude Code 的写入更接近模型驱动的语义门控；把某种 importance + recency 公式当成官方机制，是过度具体化。</li>
+  </ul>
+  <p>
+    一句话收束：好的记忆系统，写的时候克制，读的时候分层，删的时候有证据。
+    三件事里最难的是第一件——大多数记忆库不是死于召回不到，而是死于什么都往里写。
+  </p>
+</section>
+
+<footer>
+  <div>Coding Agent Memory：五类记忆与两条流水线</div>
+  <div class="src">
+    来源：飞书技术文档《Codex 与 Claude Code 的 Memory 机制》（2026-12）· §0–§10<br>
+    延伸：<a href="https://www.anthropic.com/research/components-of-agent-memory" target="_blank" rel="noopener">The components of agent memory</a> ·
+    <a href="https://code.claude.com/docs/en/memory" target="_blank" rel="noopener">Claude Code Memory 文档</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var cases = [
+    {
+      text: '这个项目用 uv 管理 Python 环境。',
+      steps: [
+        { q: '会改变未来行为吗', a: '会', cls: 'yes' },
+        { q: 'CLAUDE.md 已包含吗', a: '没有', cls: 'no' },
+        { q: '能直接从代码 / Git 获得吗', a: '能：pyproject.toml 与 uv.lock 就在仓库里', cls: 'yes' },
+        { q: '结论', a: '不写。优先读源信息，避免记忆与仓库状态漂移。', cls: 'no' }
+      ],
+      ok: false,
+      verdict: '不写。能从仓库直接得到的事实，源码是第一真相。'
+    },
+    {
+      text: '用户要求：复杂故障先列现象、候选根因与排除证据，确认方案后再改代码。',
+      steps: [
+        { q: '会改变未来行为吗', a: '会：影响每次排障的流程', cls: 'yes' },
+        { q: 'CLAUDE.md 已包含吗', a: '没有', cls: 'no' },
+        { q: '能直接从代码 / Git 获得吗', a: '不能：这是用户偏好', cls: 'no' },
+        { q: '结论', a: '写。type = feedback，记录“证据 → 适用范围 → 后续行动”。', cls: 'yes' }
+      ],
+      ok: true,
+      verdict: '写，type = feedback。注意保存的是可执行规则，不是“用户很严格”这类人格标签。'
+    },
+    {
+      text: '提交前必须运行 pytest -q 并贴出结果（CLAUDE.md 已写）。',
+      steps: [
+        { q: '会改变未来行为吗', a: '会', cls: 'yes' },
+        { q: 'CLAUDE.md 已包含吗', a: '已包含', cls: 'yes' },
+        { q: '能直接从代码 / Git 获得吗', a: '不能', cls: 'no' },
+        { q: '结论', a: '不写。稳定约定属于 Instruction Memory，重复写入只会稀释索引。', cls: 'no' }
+      ],
+      ok: false,
+      verdict: '不写。人已经想清楚的规则留在 CLAUDE.md，Auto Memory 不重复。'
+    },
+    {
+      text: '2026-12 决定把站点主题从 Stack 换成自研 Monograph。',
+      steps: [
+        { q: '会改变未来行为吗', a: '会：影响后续所有样式与模板改动', cls: 'yes' },
+        { q: 'CLAUDE.md 已包含吗', a: '没有（只有结果，没有决策原因）', cls: 'no' },
+        { q: '能直接从代码 / Git 获得吗', a: '不能：提交历史只有 diff，没有取舍理由', cls: 'no' },
+        { q: '结论', a: '写。type = project，记录决策与约束。', cls: 'yes' }
+      ],
+      ok: true,
+      verdict: '写，type = project。项目动态与决策原因，正是源码与 Git 历史不直接给出的那部分。'
+    }
+  ];
+
+  var list = document.getElementById('caseList');
+  var stepsBox = document.getElementById('gateSteps');
+  var verdict = document.getElementById('verdict');
+  if (!list || !stepsBox || !verdict) return;
+
+  function render(i) {
+    var c = cases[i];
+    stepsBox.innerHTML = c.steps.map(function (s) {
+      return '<div class="gate-step">' +
+        '<div class="gate-q">' + s.q + '</div>' +
+        '<div class="gate-a ' + s.cls + '">' + s.a + '</div>' +
+      '</div>';
+    }).join('');
+    verdict.className = 'verdict' + (c.ok ? ' ok' : '');
+    verdict.textContent = c.verdict;
+    var btns = list.querySelectorAll('.case-btn');
+    btns.forEach(function (b, j) { b.classList.toggle('active', j === i); });
+  }
+
+  list.innerHTML = cases.map(function (c, i) {
+    return '<button class="case-btn" data-i="' + i + '">' + c.text + '</button>';
+  }).join('');
+
+  list.querySelectorAll('.case-btn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      render(Number(b.getAttribute('data-i')));
+    });
+  });
+
+  render(0);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,385 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 7.5 | §8.2 | (16-1)/2 |
+| 3.75 | §8.2 | 7.5/200*100 |
+| 12 | §6.3.1 | 3*4 |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-11">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BlockManager 与 APC · 链式哈希、LRU 驱逐与严格前缀</title>
+<meta name="description" content="vLLM BlockManager 与 Automatic Prefix Caching 精读：链式增量哈希如何把 O(L²) 降到 O(L)，为什么只缓存满块，Evictor 的三级驱逐优先级，以及严格前缀背后的因果注意力与 RoPE 约束。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.tbl-cap{font-size:12.5px;color:var(--text-soft);margin:0 0 8px;line-height:1.7}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+.infer{display:inline-block;font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;line-height:1.4;padding:0 5px;margin:0 2px;border:1px solid var(--c2);border-radius:4px;color:var(--c2);background:var(--c2-soft);white-space:nowrap;vertical-align:1px}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-hit{fill:var(--c3-soft);stroke:var(--c3);stroke-width:1.1}
+.flow .svg-box-miss{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-dim{fill:var(--bg-soft);stroke:var(--border);stroke-width:1;stroke-dasharray:3 2}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11.5px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:10px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.3;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.block-row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.blk{width:76px;border:1px solid var(--border-strong);border-radius:8px;padding:8px 6px;text-align:center;font-size:11px;background:var(--bg-surface);transition:border-color .2s,background .2s}
+.blk .bt{font-family:"JetBrains Mono",monospace;font-weight:600;font-size:10.5px;display:block;overflow-wrap:anywhere}
+.blk .bh{font-family:"JetBrains Mono",monospace;font-size:9.5px;color:var(--text-soft);display:block;margin-top:4px;overflow-wrap:anywhere}
+.blk.hit{border-color:var(--c3);background:var(--c3-soft)}
+.blk.miss{border-color:var(--accent);background:var(--accent-soft)}
+.blk.dim{opacity:.55;border-style:dashed}
+.scene-label{font-size:12.5px;font-weight:600;margin:14px 0 4px}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .blk{width:64px;padding:6px 4px}
+  .flow .svg-small{font-size:10.5px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">BlockManager · APC</div>
+    <nav>
+      <a href="#problem">问题</a>
+      <a href="#prior">已有方案</a>
+      <a href="#method">核心方法</a>
+      <a href="#prefix">前缀复用</a>
+      <a href="#flow">驱逐流程</a>
+      <a href="#results">效果</a>
+      <a href="#limits">边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>LLM 推理 · vLLM · Prefix Caching</span>
+  <h1>BlockManager 与 APC：前缀能不能复用，取决于从头开始的连续前缀</h1>
+  <p class="hero-sub">
+    PagedAttention 把 KV Cache 切成物理块，BlockManager 负责“哪块给谁、哪些块能白嫖”。
+    前缀缓存的核心是链式增量哈希：每块只依赖前一块的哈希，复杂度从 O(L²) 降到 O(L)；只缓存填满的块，未满尾块不进索引。
+    能不能命中，不看中间文字像不像，只看两条序列从第 0 个 Token 起是否逐 Token 相同。
+  </p>
+  <div class="meta">
+    <span>Kwon et al. (SOSP 2023) · vLLM Team</span>
+    <a href="https://docs.vllm.ai/en/latest/design/prefix_caching/" target="_blank" rel="noopener">APC 设计文档 ↗</a>
+    <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM 仓库 ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    BlockManager 管两件事：<strong>物理块分配</strong>与<strong>前缀复用</strong>。分配有两条路径——<code>can_allocate</code> 给 Prefill 准入，<code>can_append_slot</code> 给 Decode 追加槽位；
+    真正写 KV 的是 GPU 侧的 CacheEngine，控制器只生成块号方案和 <code>blocks_to_copy</code>。
+  </p>
+  <p>
+    前缀缓存的第一代实现按“全历史元组”算哈希，每个块都要把从头到尾的 Token 重新打包，128K 上下文下是 O(L²) 的 CPU 开销。
+    现代 vLLM 改成<strong>链式增量哈希</strong> <code>H_i = Hash(H_(i-1), tokens_i, extra_keys)</code>，严格绑定前缀内容与顺序，复杂度 O(L)。
+  </p>
+  <p>
+    只对<strong>填满的块</strong>建索引：未满尾块的 KV 还在逐 Token 变动，不写入前缀表，避免碎片化污染。这也是为什么逐 Token 相同的两条序列，最后一块仍可能不命中。
+  </p>
+  <p>
+    驱逐按三级优先级：LRU → 深前缀优先淘汰（<code>max_num_tokens</code>）→ 随机破平。V1 用 O(1) 双向链表把 0% 命中率的额外开销压到 <strong>&lt;1%</strong>，Prefix Caching 才得以默认开启。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§6.3.2">&lt;1<small>%</small></div>
+      <div class="k">V1 Zero-Overhead APC 在 0% 命中率下的额外开销</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§8.2">7.5<small>槽位</small></div>
+      <div class="k">block_size=16 时每条序列末块的期望内部碎片 (16−1)/2</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§8.2">&lt;4<small>%</small></div>
+      <div class="k">block_size=16、平均序列 200+ Token 时的内部碎片率上限</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>块管理要同时回答两个问题：放哪里，和能不能白嫖</h2></div>
+  <p class="sec-sub">读完这节你应该知道：BlockManager 与 CacheEngine 的分工，以及前缀复用的核心难点。</p>
+  <p>
+    PagedAttention 把每条序列的 KV Cache 切成固定大小的逻辑块，再由 BlockManager 映射到物理块。控制器只碰元数据：块号、块表、引用计数。
+    真正把 KV 数值写入 HBM 的是 GPU 侧的 <code>CacheEngine</code>，它执行 Swap 和 Copy-on-Write。
+  </p>
+  <p>
+    不开前缀缓存时，分配很简单：引用归零就释放回空闲池。开了 <code>enable_prefix_caching=True</code> 后，问题变成两个：
+    <strong>① 如何高效且无碰撞地识别“相同前缀块”？② 物理块无人引用时，怎么缓存、显存不够时先踢谁？</strong>
+  </p>
+  <p>
+    这两个问题的答案决定了 APC 的成败。识别太慢（O(L²) 哈希），命中率再高也被 CPU 开销吃掉；驱逐策略不对，共享的 System Prompt 会被最先踢掉。
+  </p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>早期实现：每个块重算全部前缀，O(L²) 的 CPU 税</h2></div>
+  <p class="sec-sub">读完这节你应该知道：为什么“按全历史元组算哈希”在长上下文下不可接受。</p>
+  <p>
+    第一代 APC 的直觉做法是：对每个逻辑块，把从第 0 块到当前块的全部 Token 打包成一个元组，算一次哈希。
+    这样哈希严格绑定了前缀内容与顺序，正确性没问题，但每个块都要遍历全部前文。
+  </p>
+  <p>
+    设序列长度为 L、块大小为 B，则块数为 L/B。第 i 个块要哈希 i·B 个 Token，总计算量是
+    <code>B + 2B + … + (L/B)·B ≈ O(L²)</code>。128K 上下文下，这是纯 CPU 的平方级开销，直接抵消掉前缀缓存省下的 Prefill 计算。
+  </p>
+  <p>
+    早期 V0 还面临另一个问题：频繁创建/销毁块元数据对象、维护 LRU，即使命中率为 0%，额外开销也足以让性能倒退。
+    所以 V0 默认关闭 APC——不是功能不好，而是常态下不划算。
+  </p>
+</section>
+
+<section class="block" id="method">
+  <div class="sec-head"><span class="sec-num">03</span><h2>链式增量哈希 + 只缓存满块：把正确性和开销同时按住</h2></div>
+  <p class="sec-sub">读完这节你应该知道：在哈希无碰撞的假设下，链式哈希为什么等价于全历史哈希，以及为什么未满块不能入索引。</p>
+  <p>现代 vLLM（V0 BlockManagerV2 与 V1）把哈希改成链式：</p>
+  <div class="eq">
+    <code>H<sub>i</sub> = Hash(H<sub>i−1</sub>, tokens<sub>i</sub>, extra_keys)</code>
+  </div>
+  <div class="eq-cap">每块只依赖前一块的哈希、本块 Token 与隔离键（<code>lora_id</code>、多模态哈希、Cache Salt）。</div>
+  <p>
+    归纳一下就能看出：在哈希函数无碰撞的假设下（§6.3.1 的论证前提），它和全历史哈希等价：<code>H<sub>0</sub></code> 绑定第 0 块，<code>H<sub>1</sub></code> 依赖 <code>H<sub>0</sub></code>，依此类推，<code>H<sub>i</sub></code> 间接绑定了从第 0 块到第 i 块的全部内容与顺序。实际实现依赖哈希的抗碰撞性。
+    区别只在计算量：每块只算一次，总复杂度 O(L)。
+  </p>
+  <p>
+    第二个关键决策是<strong>只对填满的块计算并写入前缀缓存</strong>。未满尾块的 KV 还在逐 Token 变动，此刻的哈希下一毫秒就失效；
+    如果把它写进索引，既浪费哈希计算，又会污染缓存表。所以现代实现里未满块直接 <code>hash = None</code>，等 Decode 把它填满后再一次性注册。
+  </p>
+  <p>
+    这带来一个反直觉但正确的行为：两条 Token 逐位相同的序列，最后那个没填满的块也不会命中——它根本不在缓存里。
+  </p>
+</section>
+
+<section class="block" id="prefix">
+  <div class="sec-head"><span class="sec-num">04</span><h2>命中与否，只看从头开始的前缀是否连续相同</h2></div>
+  <p class="sec-sub">读完这节你应该能判断任意两条序列能复用几块，并说清为什么中间相同没用。</p>
+  <p>
+    文档给了两个对照案例：seq0 有 4 个逻辑块，前 3 块已填满并缓存，第 4 块只有 M、N 两个 Token（未填满，未缓存）。页面另补一个「逐位相同」场景。切换下面三个场景，看 seq1 能复用几块。
+  </p>
+  <div class="sim">
+    <div class="sim-top">
+      <div class="rule-btn active" data-scene="diverge">第 4 块分叉</div>
+      <div class="rule-btn" data-scene="x0">开头多一个 X0</div>
+      <div class="rule-btn" data-scene="same">逐位相同</div>
+    </div>
+    <div class="scene-label">seq0（已缓存）</div>
+    <div class="block-row" id="seq0Row"></div>
+    <div class="scene-label">seq1（新请求）</div>
+    <div class="block-row" id="seq1Row"></div>
+    <div class="alloc-line mono" id="hitLine"></div>
+    <p class="sim-note">
+      按 §6.3.1 的规则模拟：只有填满的块参与前缀缓存，未满尾块 <code>hash=None</code>；命中要求从第 0 块起链式哈希逐个相等。
+      未覆盖真实哈希碰撞、LoRA 隔离键与多模态哈希——这是<strong>简化模拟</strong>。
+    </p>
+    <details class="handcalc">
+      <summary>手算三组场景</summary>
+      <div class="details-body">
+        <p><strong>第 4 块分叉：</strong>seq1 前 3 块与 seq0 相同，链式哈希相等，命中 3 块；第 4 块从 M 之后分叉（分叉点示意），成为新块，需重新 Prefill。节省 Prefill <code data-src="§6.3.1">3 × 4 = 12</code> 个 Token。</p>
+        <p><strong>开头多一个 X0：</strong>seq1 的第 0 块变成 [X0, A, B, C]，链式哈希从第 0 块就不同，后续所有块跟着不同，命中 0 块，节省 0 个 Token。</p>
+        <p><strong>逐位相同（补充场景，非原文）：</strong>前 3 个满块命中，共 <code data-src="§6.3.1">3 × 4 = 12</code> 个 Token；第 4 块只有 M、N 两个 Token，未填满，<code>hash=None</code>，不入索引，因此不命中。这正是“只缓存满块”的直接后果。</p>
+      </div>
+    </details>
+  </div>
+  <p>为什么中间相同不能复用？文档给出两重不可逾越的原因：</p>
+  <ul>
+    <li><strong>因果注意力的跨层依赖</strong>：Decoder-only Transformer 中，第 i 个 Token 在第 l≥2 层的隐状态聚合了前面所有 Token 的注意力信息。开头插一个 X0，后续所有 Token 从第 2 层起的 K/V 都会连锁偏移。</li>
+    <li><strong>RoPE 的绝对位置绑定</strong>：旋转位置编码把位置 m 编进角度 mθ。开头多一个 Token，后续所有位置索引 +1，连第 1 层的 Key 都完全不同。</li>
+  </ul>
+  <p>线上最佳实践因此很直接：静态内容（System Prompt、工具定义、公共文档）放最前面，时间戳、Request ID、当前提问放最末尾。</p>
+</section>
+
+<section class="block" id="flow">
+  <div class="sec-head"><span class="sec-num">05</span><h2>分配与驱逐：先查缓存，再取新块，最后才踢人</h2></div>
+  <p class="sec-sub">读完这节你应该知道：Evictor 的三级驱逐顺序，以及为什么深块先被淘汰。</p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 400" width="100%" role="img" aria-label="前缀块分配与驱逐流程">
+      <rect class="svg-panel" x="10" y="10" width="880" height="380" rx="12"/>
+      <text class="svg-title" x="450" y="38" text-anchor="middle">分配新物理块：三步查表 + 三级驱逐</text>
+
+      <rect class="svg-box-hit" x="40" y="70" width="230" height="80" rx="8"/>
+      <text class="svg-label" x="155" y="94" text-anchor="middle">① 查缓存表</text>
+      <text class="svg-small" x="155" y="113" text-anchor="middle">活跃缓存表 + Evictor free_tables</text>
+      <text class="svg-small" x="155" y="129" text-anchor="middle">命中：零计算复用，ref_count=1</text>
+
+      <path class="svg-arrow" d="M270 110 L330 110"/>
+      <path class="svg-arrow-head" d="M336 110 L327 105 L327 115 Z"/>
+
+      <rect class="svg-box" x="340" y="70" width="230" height="80" rx="8"/>
+      <text class="svg-label" x="455" y="94" text-anchor="middle">② 取未分配块</text>
+      <text class="svg-small" x="455" y="113" text-anchor="middle">N_unallocated &gt; 0 时直接取</text>
+      <text class="svg-small" x="455" y="129" text-anchor="middle">不触发任何驱逐</text>
+
+      <path class="svg-arrow" d="M570 110 L630 110"/>
+      <path class="svg-arrow-head" d="M636 110 L627 105 L627 115 Z"/>
+
+      <rect class="svg-box-miss" x="640" y="70" width="220" height="80" rx="8"/>
+      <text class="svg-label" x="750" y="94" text-anchor="middle">③ 驱逐</text>
+      <text class="svg-small" x="750" y="113" text-anchor="middle">全新块耗尽才触发</text>
+      <text class="svg-small" x="750" y="129" text-anchor="middle">从 Evictor 中腾一块</text>
+
+      <text class="svg-label" x="450" y="192" text-anchor="middle">可用块数 = 未分配块 + 可驱逐块</text>
+      <text class="svg-mono" x="450" y="214" text-anchor="middle">N_free_available = N_unallocated + N_evictable (ref = 0)</text>
+
+      <rect class="svg-box" x="40" y="245" width="250" height="105" rx="8"/>
+      <text class="svg-label" x="165" y="269" text-anchor="middle">优先级 1：LRU</text>
+      <text class="svg-small" x="165" y="288" text-anchor="middle">最久未访问的冷块先踢</text>
+      <text class="svg-small" x="165" y="304" text-anchor="middle">V1 用 O(1) 双向链表维护</text>
+      <text class="svg-small" x="165" y="320" text-anchor="middle">释放时尾插，驱逐时头弹</text>
+
+      <rect class="svg-box-accent" x="325" y="245" width="250" height="105" rx="8"/>
+      <text class="svg-label" x="450" y="269" text-anchor="middle">优先级 2：深前缀先淘汰</text>
+      <text class="svg-small" x="450" y="288" text-anchor="middle">max_num_tokens 更大者先踢</text>
+      <text class="svg-small" x="450" y="304" text-anchor="middle">同一条长请求退出的块时间相同</text>
+      <text class="svg-small" x="450" y="320" text-anchor="middle">保住所有请求共享的 System Prompt</text>
+
+      <rect class="svg-box-c2" x="610" y="245" width="250" height="105" rx="8"/>
+      <text class="svg-label" x="735" y="269" text-anchor="middle">优先级 3：随机破平</text>
+      <text class="svg-small" x="735" y="288" text-anchor="middle">前两项仍相同则随机择一</text>
+      <text class="svg-small" x="735" y="304" text-anchor="middle">V0 需显式维护 LRU 结构</text>
+      <text class="svg-small" x="735" y="320" text-anchor="middle">V1 用链表顺序天然表达</text>
+    </svg>
+    <figcaption>图 1：前缀块分配的三步流程与驱逐三级优先级（§6.3.2）。</figcaption>
+  </figure>
+  <p>
+    一个容易混淆的公式：设备上的<strong>总物理块数</strong>是 <code>N_total = N_active(ref&gt;0) + N_unallocated + N_evictable(ref=0)</code>，
+    而<strong>可立即分配</strong>的是后两项之和。把 <code>N_total</code> 当成可用块会高估容量。
+  </p>
+</section>
+
+<section class="block" id="results">
+  <div class="sec-head"><span class="sec-num">06</span><h2>V1 的 O(1) 链表让 APC 从“可选”变成“默认”</h2></div>
+  <p class="sec-sub">读完这节你应该知道：为什么同样的 Prefix Caching，在 V0 默认关闭、在 V1 默认开启。</p>
+  <p>
+    V0 的 APC 在命中率为 0% 时性能明显倒退：块元数据对象的创建/销毁、LRU 结构的维护，都是纯 CPU 开销。所以 V0 默认关闭，用户需要显式开启并承担风险。
+  </p>
+  <p>
+    V1 把空闲缓存块组织成<strong>固定池化的 O(1) 双向链表</strong>：驱逐从链表头部弹出，释放时尾插。
+    同一请求的块按逆序入队，天然让深尾块排在队头，优先被踢——这就是“深前缀先淘汰”的实现方式，不需要额外比较。
+    0% 命中率下的额外开销被压到 <strong>&lt;1%</strong>，Prefix Caching 得以默认全面开启。
+  </p>
+  <p>
+    另一个工程细节是 <code>block_size</code> 的权衡。它同时影响三件事：块表大小与访存局部性、末块内部碎片、前缀缓存的命中粒度。
+    block_size 越小，前缀匹配越细，但块表膨胀、局部性变差；越大则内部碎片增加。文档给出的工程折中是 16 或 32。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>边界：严格前缀、末块碎片与 block_size 的三方拉扯</h2></div>
+  <p class="sec-sub">读完这节你应该知道：什么时候前缀缓存帮不上忙，以及它的残余代价。</p>
+  <ul>
+    <li><strong>只认严格前缀。</strong>开头多一个动态字段（时间戳、Request ID）就会让整条序列全部失配。这不是实现缺陷，是因果注意力与位置编码的数学约束。</li>
+    <li><strong>末块永远有内部碎片。</strong>每条序列最后一个未填满的块最坏浪费 B−1 个槽位，期望 (B−1)/2。block_size=16 时是 7.5 个槽位；按期望值 7.5 除以平均长度 200 估算，碎片率约 <code data-src="§8.2">7.5 / 200 = 3.75%</code>，原文称平均序列 200+ Token 时稳定低于 4%。</li>
+    <li><strong>命中率依赖业务形态。</strong>共享 System Prompt、多轮对话、Few-shot 模板命中率高；每条请求前缀都不同（如自由文本问答）时，APC 只是多了一层查表开销。</li>
+    <li><strong>驱逐不是免费的。</strong>深前缀先淘汰保护了公共前缀，但也意味着长请求刚结束时，它的深块会立刻被回收；如果马上要续写同一请求，KV 需要重算<span class="infer">推断</span>（由「深块优先被踢」的直接后果得出，原文未讨论续写场景）。</li>
+  </ul>
+  <p>
+    一句话总结：APC 的收益来自“重复的前缀”，成本来自“哈希 + 查表 + 驱逐”。V1 把成本压到可以默认开启，但没有改变收益取决于业务这个事实。
+  </p>
+</section>
+
+<footer>
+  <div>BlockManager 与 Automatic Prefix Caching：链式哈希、LRU 驱逐与严格前缀</div>
+  <div class="src">
+    来源：飞书技术文档《vLLM高效推理全链路揭秘》（2026-11-25）· §6、§8.2<br>
+    延伸：<a href="https://docs.vllm.ai/en/latest/design/prefix_caching/">vLLM APC 设计文档</a> ·
+    <a href="https://arxiv.org/abs/2309.06180">PagedAttention (SOSP 2023)</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var seq0 = [
+    { toks: 'A B C D', hash: 'H(∅, ABCD)' },
+    { toks: 'E F G H', hash: 'H(H0, EFGH)' },
+    { toks: 'I J K L', hash: 'H(H1, IJKL)' },
+    { toks: 'M N', hash: 'hash=None', dim: true }
+  ];
+  var scenes = {
+    diverge: {
+      seq1: [
+        { toks: 'A B C D', hit: true },
+        { toks: 'E F G H', hit: true },
+        { toks: 'I J K L', hit: true },
+        { toks: 'M X0', hit: false, dim: true }
+      ],
+      text: '命中 3 块，节省 12 个 Prefill Token；第 4 块从 M 之后分叉（示意），是新块，hash=None，需重新 Prefill。'
+    },
+    x0: {
+      seq1: [
+        { toks: 'X0 A B C', hit: false },
+        { toks: 'D E F G', hit: false },
+        { toks: 'H I J K', hit: false },
+        { toks: 'L M N', hit: false }
+      ],
+      text: '命中 0 块：第 0 块就不同，链式哈希全线失配，节省 0 个 Token。'
+    },
+    same: {
+      seq1: [
+        { toks: 'A B C D', hit: true },
+        { toks: 'E F G H', hit: true },
+        { toks: 'I J K L', hit: true },
+        { toks: 'M N', hit: false, dim: true }
+      ],
+      text: '命中 3 块，节省 12 个 Token；第 4 块未填满（hash=None），不入索引，因此不命中。'
+    }
+  };
+  var seq0Row = document.getElementById('seq0Row');
+  var seq1Row = document.getElementById('seq1Row');
+  var hitLine = document.getElementById('hitLine');
+  if (!seq0Row || !seq1Row || !hitLine) return;
+
+  function blockEl(b, cls, hash) {
+    var d = document.createElement('div');
+    d.className = 'blk ' + cls;
+    d.innerHTML = '<span class="bt">' + b.toks + '</span><span class="bh">' + hash + '</span>';
+    return d;
+  }
+
+  function renderScene(key) {
+    var s = scenes[key];
+    seq0Row.innerHTML = '';
+    seq1Row.innerHTML = '';
+    seq0.forEach(function (b) {
+      seq0Row.appendChild(blockEl(b, b.dim ? 'dim' : 'hit', b.hash));
+    });
+    s.seq1.forEach(function (b) {
+      seq1Row.appendChild(blockEl(b, b.hit ? 'hit' : (b.dim ? 'dim' : 'miss'), b.hit ? 'hit' : (b.dim ? 'hash=None' : 'miss')));
+    });
+    hitLine.textContent = s.text;
+  }
+
+  var btns = document.querySelectorAll('.rule-btn[data-scene]');
+  btns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      btns.forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      renderScene(b.getAttribute('data-scene'));
+    });
+  });
+
+  renderScene('diverge');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,463 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 1.284 | §公式4 | 2.718281828**0.25 |
+| 1.35 | §三段拆解 | 2.718281828**0.3 |
+| 0.04 | §公式11 | 0.2*0.2 |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-11">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trainer-Generator Mismatch：同权重为何算出不同概率</title>
+<meta name="description" content="RL 训练里 Trainer 与 Generator 的数值错位：clipping 如何被提前触发、四大根因、平均 KL 为什么会骗人、零差异测试与三段拆解、温度与投机解码的采样陷阱。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-c1{fill:var(--c1-soft);stroke:var(--c1);stroke-width:1.1}
+.flow .svg-box-c2{fill:var(--c2-soft);stroke:var(--c2);stroke-width:1.1}
+.flow .svg-box-c3{fill:var(--c3-soft);stroke:var(--c3);stroke-width:1.1}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11.5px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:10px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.3;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.calc-row{display:grid;grid-template-columns:130px 1fr 64px;gap:12px;align-items:center;margin:10px 0}
+.calc-row label{font-size:12.5px;color:var(--text-soft)}
+.calc-row .val{font-family:"JetBrains Mono",monospace;font-size:13px;text-align:right;color:var(--text)}
+.readout-row{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0 6px}
+.readout-box{flex:1;min-width:130px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg-soft)}
+.readout-box .r-k{font-size:11px;color:var(--text-soft)}
+.readout-box .r-v{font-family:"JetBrains Mono",monospace;font-size:19px;font-weight:700;color:var(--text);margin-top:2px}
+.readout-box .r-v.hot{color:var(--accent)}
+.verdict{font-size:13px;line-height:1.8;margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 8px 8px 0}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .calc-row{grid-template-columns:100px 1fr 52px}
+  .flow .svg-small{font-size:10.5px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">Trainer-Generator Mismatch</div>
+    <nav>
+      <a href="#problem">问题</a>
+      <a href="#prior">隐身</a>
+      <a href="#roots">四大根因</a>
+      <a href="#zero">三段拆解</a>
+      <a href="#arch">排查地图</a>
+      <a href="#cases">实战案例</a>
+      <a href="#limits">边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>RL 训练 · 推理引擎 · 数值一致性</span>
+  <h1>Trainer-Generator Mismatch：同一份权重，为什么两边算出的概率不一样</h1>
+  <p class="hero-sub">
+    RL 训练里，Generator（vLLM / SGLang）负责采样，Trainer（Megatron / FSDP）负责批改。按理说同一份权重、同一个 token，两边概率应该相等，Importance Ratio 严格为 1。
+    真实工程里，即使参数版本完全对齐，log-prob 依然可能对不上——而 PPO 的 clipping 分不清这是“策略更新”还是“数值偏移”。
+  </p>
+  <div class="meta">
+    <span>RL 基础设施 · 2026-11</span>
+    <a href="https://normaluhr.github.io/zh/p/trainer-generator-consistency/" target="_blank" rel="noopener">原文 ↗</a>
+    <a href="https://arxiv.org/abs/2510.11370" target="_blank" rel="noopener">R3 ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    <strong>危害：</strong>PPO 只看得到 <code>ρ_t = log π_θ − log π_generator</code> 与 <code>r_t = e^{ρ_t}</code>，分不清偏移来自参数更新还是两套引擎的数值差异。
+    同版本权重下 <code>ρ_t = 0.25</code> 就意味着 <code>r_t = 1.284 &gt; 1.2</code>，第一次反向传播还没开始，这个好动作的梯度已经被 clip 成 0。
+  </p>
+  <p>
+    <strong>隐身：</strong>框架常让 Trainer 重算 old log-prob 作分母，总比值被拆成 <code>(π_θ/π_old) × (π_old/π_generator)</code>。
+    只盯第一项，第二项的引擎差异就彻底消失在仪表盘上——起点 ratio 恒为 1，数据却是 Generator 采的。
+  </p>
+  <p>
+    <strong>四大根因：</strong>浮点加法不满足结合律（batch 形状改变归约顺序）、中间精度与 KV Cache 舍入路径不同、同一 Generator 内 Prefill 与 Decode 分派不同 kernel（MLA 矩阵吸收、MoE 路由蝴蝶效应）、两端前缀根本没对齐（请求恢复漏 token）。
+  </p>
+  <p>
+    <strong>解法：</strong>零差异测试——固定输入与权重，让两端走相互匹配的数值路径，要求逐 token log-prob 严格相等；再用“Generator Prefill 重算”把总差异拆成 Trainer↔Prefill 与 Prefill↔Decode 两段。
+    最后记住：<strong>评分全相等 ≠ 采样正确</strong>，温度与投机解码的接受规则是另一个独立战场。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§公式4">1.284</div>
+      <div class="k">同版本权重下 ρ=0.25 对应的 ratio；ε=0.2 时已越过 1.2 的天花板</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§公式11">0.04</div>
+      <div class="k">mean(ρ²)：一万个 token 全体偏移 0.2，与单个 token 偏移 −20，统计量完全相同</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§投机解码">100<small>%</small></div>
+      <div class="k">Top-1 drafter 误读 raw 概率后 A 的实际占比；正确实现应为 59.808%</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>Clipping 是盲人：它分不清更新与偏移</h2></div>
+  <p class="sec-sub">读完这节你应该能算出“更新还没开始，梯度已经被枪毙”的临界点。</p>
+  <p>约定符号：prompt 为 x，回答为 y₁…y_N，生成 y_t 时已看到的前缀为 h_t（不含 y_t 自己）。两端 log-prob 差与比率：</p>
+  <div class="eq"><code>ρ_t = log π_θ(y_t | h_t) − log π_generator(y_t | h_t)</code>　　<code>r_t = e^{ρ_t}</code></div>
+  <p>PPO 的单 token 目标是 <code>J_t = min(r_t A_t, clip(r_t, 1−ε, 1+ε) A_t)</code>。在未截断区间，梯度为：</p>
+  <div class="eq"><code>∇_θ J_t = e^{ρ_t} A_t ∇_θ log π_θ(y_t | h_t)</code></div>
+  <p>
+    这意味着 <code>e^{ρ_t}</code> 直接乘在更新步长上。<code>ρ_t</code> 很负时权重趋近 0；但真正是否触发截断，必须结合优势值 A_t 的符号：
+  </p>
+  <div class="tbl-cap">表 1：优势符号与 ratio 落点（ε = 0.2，§Clipping）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>Advantage 符号</th><th>Ratio 落点</th><th>对 PPO 梯度的影响</th></tr></thead>
+      <tbody>
+        <tr><td>A_t &gt; 0（好动作）</td><td>r_t &gt; 1.2，即 ρ_t &gt; log 1.2 ≈ 0.1823</td><td>目标变成常数 (1+ε)A_t，梯度被 clip 成 0</td></tr>
+        <tr><td>A_t &lt; 0（差动作）</td><td>r_t &lt; 0.8，即 ρ_t &lt; log 0.8 ≈ −0.2231</td><td>目标变成常数 (1−ε)A_t，梯度被 clip 成 0</td></tr>
+        <tr><td>A_t &lt; 0（高危盲区）</td><td>r_t &gt; 1.2（ratio 极大）</td><td>上界截不住：min 选中更负的 r_t A_t，负向惩罚被 e^{ρ_t} 成倍放大</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    具体账：ε = 0.2、好动作、同版本权重下已出现 ρ_t = 0.25，则 r_t = e^0.25 ≈ <strong>1.284</strong> &gt; 1.2。
+    第一次 backward 还没开始，这个 token 的 PPO 梯度就已归零（其他未截断 token 或正则项仍会更新共享参数）。
+    即使没越界，也在偷吃更新额度：初始 r_t = 1.1 时，Trainer 只需把概率相对当前值再提高约 9.1% 就撞上 1.2 的天花板，正常应有 20% 空间。
+  </p>
+  <p><strong>监控铁律：</strong>排查同版本样本时，不能只统计“有多少 ratio 越界”，必须同时记录它们的 advantage 符号，才知道有多少 token 的梯度真被 clip 掉了。</p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>为什么 Trainer 重算 old log-prob 会让问题隐身</h2></div>
+  <p class="sec-sub">读完这节你应该能用一个乘法拆解说明“仪表盘归零”的假象。</p>
+  <div class="eq"><code>π_θ / π_generator = (π_θ / π_old) × (π_old / π_generator)</code></div>
+  <p>
+    左边是真实总比值；第一项是同一引擎更新前后，第二项是同权重下两个引擎的差异。
+    用数字看：Generator 采样概率 0.20，Trainer 未更新时重算 0.22（第二项 = 1.1，偏差 10%）；更新一步后 Trainer 概率到 0.231（第一项 = 1.05）。
+    真实总 ratio 是 1.05 × 1.1 = 1.155，但只盯第一项，起点的 10% 差异就彻底消失。
+  </p>
+  <p>
+    更隐蔽的是起点 ratio = 1 的误导：参数未更新时，若分子分母复用同一份 Trainer 评分，<code>π_θ/π_old</code> 必然等于 1，但数据仍是 Generator 采的，第二项未必为 1。
+    忽略它，等于在起点给该 token 赋予了 <code>A_t ∇_θ log π_θ</code> 的梯度——假装这些样本是 Trainer 自己采出来的。
+  </p>
+  <p>
+    Importance Weighting 的校正也有前提：固定前缀下 <code>E_πgen[r_t f(y_t)] = E_πθ[f(y_t)]</code> 成立，需要① 分母确为真实采样分布；② 支持集覆盖。
+    而且它只校正给定前缀下的单步 token 分布，<strong>没有校正前缀本身</strong>——前缀仍由 Generator 生成。
+  </p>
+  <p>
+    概念辨析：<code>π_old</code> 是每批数据更新前冻结的 Trainer 分布，不要与全程不变的 reference model 混淆。
+    异步训练时第二项还会混入 Generator 参数版本落后的影响，所以排查执行差异必须先锁定同一份权重。
+  </p>
+</section>
+
+<section class="block" id="roots">
+  <div class="sec-head"><span class="sec-num">03</span><h2>四大根因：从浮点结合律到前缀错位</h2></div>
+  <p class="sec-sub">读完这节你应该能把任意一次 mismatch 归入这四类之一。</p>
+  <div class="card">
+    <div class="card-head"><span class="pill p1">根因一</span><h4>浮点加法不满足结合律</h4></div>
+    <div class="sub">
+      FP32 下 a = 10⁸、b = −10⁸、c = 1：(a+b)+c = 1，a+(b+c) = 0。
+      矩阵乘的归约顺序随 batch 形状变化：batch 大时单工作单元顺序累加，batch 小时为凑并行度做 split-K 再合并，括号一换结果就变。
+      <strong>固定随机种子毫无用处</strong>，差异在采样掷骰子之前就写进 logits 了。Batch Invariance 的解法是固定分块与归约顺序，但必须让两端采用相互匹配的数值路径——各自 batch-invariant 但顺序不同，照样有差异。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p2">根因二</span><h4>中间精度、KV Cache 与 MoE 路由</h4></div>
+    <div class="sub">
+      未融合路径 <code>R(g(R(f(x))))</code> 与融合路径 <code>R(g(f(x)))</code> 的舍入位置不同，只核对“两边都是 BF16”远远不够。
+      Decode 依赖历史写入缓存的 K/V，Trainer 整段重算，于是有两类问题：KV 存储精度导致的舍入累积、权重更新后仍沿用旧参数算出的过期缓存。
+      MoE 里两个 expert 的 router 得分非常接近时，上游一丝抖动就会让 top-k 选出完全不同的 expert——后续整条计算函数都换了。排查某层差异骤增时，必须同时对比该层输入、router 得分与选中的 expert 编号。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p3">根因三</span><h4>Prefill 与 Decode 走不同路径</h4></div>
+    <div class="sub">
+      单看 Generator 内部也会左右互搏：Prefill 一次处理整段（大矩阵），Decode 每次一个 token（细长矩阵），推理引擎通常分派不同 kernel。
+      MLA 的例子：<code>qᵀ(Wc) = (Wᵀq)ᵀc</code>，数学恒等，但 Prefill 常先恢复 key，Decode 用矩阵吸收，中间张量与舍入位置全变。
+      更极端的是 MoE 蝴蝶效应：router 得分只差 0.0002，选中的 expert 从 +1 换成 −1，同一个 token 的 log-prob 可以相差 1.0。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p4">根因四</span><h4>两端前缀没有对齐</h4></div>
+    <div class="sub">
+      token IDs、position IDs、attention mask、多模态预处理，任何一项对不上，条件分布就分道扬镳。
+      高发场景是请求恢复：KV cache 紧张时调度器把未写完的请求踢出 batch，恢复时漏掉一个已生成 token，两边算的就不是同一个条件概率。
+      最阴险的是漏掉的 token 完全合法，程序不报任何错，常规词表检查抓不到。
+    </div>
+  </div>
+</section>
+
+<section class="block" id="zero">
+  <div class="sec-head"><span class="sec-num">04</span><h2>零差异测试与三段拆解</h2></div>
+  <p class="sec-sub">读完这节你应该能把一次总差异精确切成两段，并知道每段该查什么。</p>
+  <p>
+    零差异测试（Zero-Difference Test）把干扰项按死：固定输入与权重、两端走相互匹配的计算路径（attention 实现、运算与缓存精度、并行布局、跨卡归约顺序都要匹配），
+    要求每个有效 token 的 log-prob 逐项严格相等。一旦归零，再逐项恢复生产配置——谁让差异冒头谁就是真凶。
+  </p>
+  <p>
+    如果两端比对没过，不要直接把整模型升精度（只能看到误差变小，不知道病根）。引入第三个评分：<strong>Generator 用干净缓存对整段序列做 Prefill 重算</strong>，得到三个量：
+  </p>
+  <div class="eq"><code>ρ_t = ℓ_train − ℓ_decode = (ℓ_train − ℓ_prefill) + (ℓ_prefill − ℓ_decode)</code></div>
+  <div class="sim">
+    <div class="calc-row">
+      <label for="ltRange">ℓ_train</label>
+      <input type="range" id="ltRange" min="-3" max="0" step="0.1" value="-1.6">
+      <span class="val" id="ltVal">-1.6</span>
+    </div>
+    <div class="calc-row">
+      <label for="lpRange">ℓ_prefill</label>
+      <input type="range" id="lpRange" min="-3" max="0" step="0.1" value="-1.7">
+      <span class="val" id="lpVal">-1.7</span>
+    </div>
+    <div class="calc-row">
+      <label for="ldRange">ℓ_decode</label>
+      <input type="range" id="ldRange" min="-3" max="0" step="0.1" value="-2.0">
+      <span class="val" id="ldVal">-2.0</span>
+    </div>
+    <div class="readout-row">
+      <div class="readout-box"><div class="r-k">总 ρ（Trainer vs Decode）</div><div class="r-v" id="rhoOut">0.40</div></div>
+      <div class="readout-box"><div class="r-k">段一 ρ₁（Trainer vs Prefill）</div><div class="r-v" id="rho1Out">0.10</div></div>
+      <div class="readout-box"><div class="r-k">段二 ρ₂（Prefill vs Decode）</div><div class="r-v" id="rho2Out">0.30</div></div>
+      <div class="readout-box"><div class="r-k">总 ratio e^ρ</div><div class="r-v" id="ratioOut">1.49</div></div>
+    </div>
+    <div class="verdict" id="verdict"></div>
+    <p class="sim-note">
+      默认值取自文档示例（−1.6 / −1.7 / −2.0）。判据阈值按 ε = 0.2 的 clip 上界 1.2 计算，仅作示意；实际是否被截断还要乘 advantage 符号。
+    </p>
+    <details class="handcalc">
+      <summary>手算：为什么只修一段不够</summary>
+      <div class="details-body">
+        <p>总差 0.4 = 0.1 + 0.3。把第一段修成 0，剩下 0.3 对应 <code>e^0.3 ≈ 1.35 &gt; 1.2</code>，好动作照样在更新前被 clip。</p>
+        <p><code>k_3</code> 不能分段相加：<code>k_3(0.4) ≈ 0.0918</code>，而 <code>k_3(0.1) + k_3(0.3) ≈ 0.0550</code>。只有逐 token 的 log-prob 差值可直接相加。</p>
+        <p>第二段拆出的 KL 也不等于两个非负 KL 之和：第二项仍是按 Decode 样本求期望，可能为负。</p>
+      </div>
+    </details>
+  </div>
+  <p>使用这把解剖刀时有五个关键细节：</p>
+  <ol>
+    <li><strong>Prefill 本身也是被检路径。</strong>如果 Generator 自己重算自己生成的回答都对不上，你就拿到了一个不依赖 Trainer 的独立复现。</li>
+    <li><strong>必须关闭前缀缓存复用并清空旧状态。</strong>复用了出错运行留下的旧 KV cache，独立对照就失效；chunked prefill 的分块方式也要记录，它同样改变数值路径。</li>
+    <li><strong>只对齐一段远远不够。</strong>见上面的算术例。</li>
+    <li><strong>k₃ 不能分段相加。</strong>它是非线性函数。</li>
+    <li><strong>KL 拆分有微妙之处。</strong>第一项是真实的 Decode↔Prefill KL，第二项可能为负，不能当两个非负 KL 之和。</li>
+  </ol>
+  <p>
+    最容易写错的细节是位置索引对齐：5 个 token 的序列 <code>[P1, P2, P3, A, B]</code>，<code>P3</code> 位置的输出预测 <code>A</code>，<code>A</code> 位置的输出预测 <code>B</code>——拿 B 的输出比 B 的概率就错位了。
+    回答的 log-prob 要从 <code>prompt_length − 1</code> 开始取。切忌另起炉灶算 log-softmax，必须走训练 loss 实际使用的 log-prob 路径（例如融合 cross-entropy kernel）。
+  </p>
+</section>
+
+<section class="block" id="arch">
+  <div class="sec-head"><span class="sec-num">05</span><h2>排查地图：每一组对照只能排除自己那一类原因</h2></div>
+  <p class="sec-sub">读完这节你应该能按现象直接分流，而不是从 embedding 开始盲扫。</p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 430" width="100%" role="img" aria-label="三段拆解与排查决策树">
+      <rect class="svg-panel" x="10" y="10" width="880" height="410" rx="12"/>
+      <text class="svg-title" x="450" y="36" text-anchor="middle">三段拆解：把总差异切成两段可归因的差</text>
+
+      <rect class="svg-box-c1" x="40" y="56" width="200" height="56" rx="8"/>
+      <text class="svg-label" x="140" y="79" text-anchor="middle">Trainer 整段重算</text>
+      <text class="svg-mono" x="140" y="97" text-anchor="middle">ℓ_train</text>
+
+      <rect class="svg-box-c2" x="350" y="56" width="200" height="56" rx="8"/>
+      <text class="svg-label" x="450" y="79" text-anchor="middle">Generator Prefill</text>
+      <text class="svg-mono" x="450" y="97" text-anchor="middle">ℓ_prefill（干净缓存）</text>
+
+      <rect class="svg-box-c3" x="660" y="56" width="200" height="56" rx="8"/>
+      <text class="svg-label" x="760" y="79" text-anchor="middle">Generator Decode 日志</text>
+      <text class="svg-mono" x="760" y="97" text-anchor="middle">ℓ_decode（实际采样时）</text>
+
+      <path class="svg-arrow" d="M240 84 L320 84"/>
+      <path class="svg-arrow-head" d="M326 84 L317 79 L317 89 Z"/>
+      <text class="svg-small" x="283" y="76" text-anchor="middle">ρ₁</text>
+
+      <path class="svg-arrow" d="M550 84 L630 84"/>
+      <path class="svg-arrow-head" d="M636 84 L627 79 L627 89 Z"/>
+      <text class="svg-small" x="593" y="76" text-anchor="middle">ρ₂</text>
+
+      <path class="svg-arrow" d="M450 140 L450 170"/>
+      <path class="svg-arrow-head" d="M450 176 L445 167 L455 167 Z"/>
+
+      <rect class="svg-box" x="250" y="182" width="400" height="44" rx="8"/>
+      <text class="svg-label" x="450" y="209" text-anchor="middle">按两段各自是否异常分流</text>
+
+      <path class="svg-arrow" d="M330 226 L200 256"/>
+      <path class="svg-arrow-head" d="M194 259 L201 251 L205 260 Z"/>
+      <path class="svg-arrow" d="M450 226 L450 256"/>
+      <path class="svg-arrow-head" d="M450 262 L445 253 L455 253 Z"/>
+      <path class="svg-arrow" d="M570 226 L700 256"/>
+      <path class="svg-arrow-head" d="M706 259 L695 260 L699 251 Z"/>
+
+      <rect class="svg-box-accent" x="30" y="268" width="250" height="62" rx="8"/>
+      <text class="svg-label" x="155" y="291" text-anchor="middle">段一异常 / 段二正常</text>
+      <text class="svg-small" x="155" y="309" text-anchor="middle">查两端权重表示、精度、并行配置</text>
+      <text class="svg-small" x="155" y="323" text-anchor="middle">逐层对比两套整段前向</text>
+
+      <rect class="svg-box-accent" x="320" y="268" width="260" height="62" rx="8"/>
+      <text class="svg-label" x="450" y="291" text-anchor="middle">两段都异常</text>
+      <text class="svg-small" x="450" y="309" text-anchor="middle">保留两个差值分别缩小范围</text>
+      <text class="svg-small" x="450" y="323" text-anchor="middle">每次只改一个变量，防误差抵消</text>
+
+      <rect class="svg-box-accent" x="620" y="268" width="250" height="62" rx="8"/>
+      <text class="svg-label" x="745" y="291" text-anchor="middle">段一正常 / 段二异常</text>
+      <text class="svg-small" x="745" y="309" text-anchor="middle">正确前缀重建缓存并强制 Decode</text>
+      <text class="svg-small" x="745" y="323" text-anchor="middle">连续也差查算子，仅恢复差查状态</text>
+
+      <rect class="svg-box" x="30" y="352" width="840" height="52" rx="8"/>
+      <text class="svg-small" x="45" y="372">逐层铁律：先确认该层输入与参数完全对齐，才能把新增差异归咎于当前算子；若输入已经歪了，输出差异再大也要继续往前追。</text>
+      <text class="svg-small" x="45" y="390">输出层拆分：log π(y) = z_y − log Z。完整 logits 相同但 log-prob 不同，就分别记录 z_y 之差与 log Z 之差；重点查有效词表是否屏蔽了并行对齐补出的额外列。</text>
+    </svg>
+    <figcaption>图 1：三段拆解与分流决策树（§零差异测试、§排查 SOP）。每组对照只能排除自己负责的那一类原因。</figcaption>
+  </figure>
+  <p>
+    四条不可越界的逻辑：Trainer 自己重复一致 ≠ 与 Generator 一致；Prefill 一致 ≠ Decode 一致；两端评分全相等 ≠ 采样分布正确；初始权重一致 ≠ 更新同步正确。
+  </p>
+</section>
+
+<section class="block" id="cases">
+  <div class="sec-head"><span class="sec-num">06</span><h2>三个案例：平均值、前缀与骰子</h2></div>
+  <p class="sec-sub">读完这节你应该知道为什么“平均 KL 正常”不能作为验收依据。</p>
+
+  <h4 class="sub-h">案例一：同一个均值，两种截然不同的故障</h4>
+  <div class="tbl-cap">表 2：场景 A 与场景 B 的监控统计量（§公式11）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>统计量</th><th>场景 A：一万 token 全体偏移 0.2</th><th>场景 B：单个 token 偏移 −20</th></tr></thead>
+      <tbody>
+        <tr><td>mean(ρ²)</td><td>0.04</td><td>0.04（完全相同）</td></tr>
+        <tr><td>max |ρ|</td><td>0.2</td><td>20，相差近 9 个数量级</td></tr>
+        <tr><td>p99</td><td>0.2</td><td>0，连 p99 都被瞒过</td></tr>
+        <tr><td>差异非零 token 数</td><td>10000</td><td>1</td></tr>
+        <tr><td>优先排查方向</td><td>所有请求共用的全局执行配置</td><td>导出该 rollout，沿序列追首次分歧</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    跨卡聚合还有两个坑：严禁对各卡的 max 再取平均（会直接腰斩极端峰值），全局 max 必须是各卡 max 的最大值；全局 mean 必须是总和 / 总 token 数。
+    观察的 token 越多越容易撞见极值，对比不同实验的 max 时必须同时看样本量。
+  </p>
+
+  <h4 class="sub-h">案例二：请求恢复漏掉一个 token</h4>
+  <p>
+    某次 KL Spike 的所有大幅差异都精准集中在“恢复续写”之后。真凶是 CPU 异步调度与 GPU 在途 token 的进度撕裂：调度器决定跳过某条请求时，之前派发给 GPU 的一步可能还没回报——
+    GPU 已算出 token C，CPU 还没收到。系统里同时存在两个进度：已报告列表是 <code>[P1,P2,P3]+[A,B]</code>，总推进数量却是 3。
+    恢复时把“数量 3”与“还没包含 C 的列表”打包，worker 按“从列表末尾截 3 项”还原，输出就变成 <code>[P3,A,B]</code>——prompt 最后一个字 P3 被错当成模型输出。
+  </p>
+  <p>
+    修复的不变量：恢复消息里的计数、token 列表和状态必须对应同一进度。两种可行设计：等待屏障（在途结果全部回报后再恢复）或显式透传（把未完成状态传给接收方统一处理）。
+    验收不能只看 KL Spike 消失，必须专门构造“有在途结果未回报时尝试恢复”的用例，并证明确实走到了恢复分支。
+  </p>
+
+  <h4 class="sub-h">案例三：日志 0 差异，采样 100% 错误</h4>
+  <p>
+    Verifier 对 {A,B} 的概率是 [0.6, 0.4]，Drafter 的 raw 概率也是 [0.6, 0.4]，但 Drafter 开了 top-1（实际每次 100% 提议 A）。
+    错误实现误读截断前的 raw 概率，算出接受率 0.6/0.6 = 1，结果 100% 输出 A，B 永远不会出现。
+    Generator 返回 log 0.6，Trainer 重算也是 log 0.6，日志里 ρ̂ = 0——但真实行为概率是 1，真实 ρ = log 0.6 − log 1 ≈ −0.511。
+  </p>
+  <p>
+    怎么抓？固定前缀模拟 100,000 次：正确实现 A 占比约 59.808%（标准误 ≈ 0.00155，属正常波动），错误实现 100%。
+    <strong>频率统计检验能抓出评分检查漏掉的采样 bug</strong>，但判案必须结合样本量与标准误。
+  </p>
+  <p>
+    温度同理：词表 {A,B}、logits [0, log 3]，原始分布 [0.25, 0.75]；T=2 时实际采样分布约 [0.366, 0.634]。
+    正确的单步重要性权重是 0.25/0.366 ≈ 0.683 与 0.75/0.634 ≈ 1.183。如果两端都返回 raw log-prob，逐项差值完美归零，但根本没校正回目标分布的 0.25。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>边界：零差异测试能证明什么，不能证明什么</h2></div>
+  <p class="sec-sub">读完这节你应该知道验收时哪些结论不能下。</p>
+  <ul>
+    <li><strong>路径未对齐时测到非零差异，不能证明有 bug。</strong>可能只是两条数值路径本来就不同。</li>
+    <li><strong>切换配置后差异归零，只证明差异与被改路径有关，不能直接证明原路径没有错。</strong></li>
+    <li><strong>“0 KL”不能只看均值。</strong>k₁ 有正有负会互相抵消；k₃ 在接近零时做相近数相减，可能因浮点舍入变成 0 甚至微小负值。验收必须逐项对比原始 log-prob；追求逐位相等还要核对二进制位模式，日志里打印 0.0000 不算数。</li>
+    <li><strong>学习率 0 的测试会假绿。</strong>权重同步代码完全坏掉（比如漏传一组 MoE expert），第一次测试照样通过。必须执行非零参数更新 → 同步 → 清缓存 → 重新生成评分的两阶段验证，并主动注错反证测试能亮红灯。</li>
+    <li><strong>关掉 speculation 后异常消失，不等于定位了原因。</strong>块验证数值路径、接受概率、拒绝后缓存回退，三者必须分别验证。</li>
+    <li><strong>丢弃异常 rollout 会扭曲数据分布。</strong>长回答更容易遭遇暂停和恢复，盲目丢弃会悄悄改变训练数据的长度分布。</li>
+  </ul>
+  <p>
+    一句话收束：同一份模型权重，从来不能自动保证 Trainer 和 Generator 站在同一个策略分布上。
+    看到 KL 抖动或 ratio 异常，第一步不是调参，而是分清其中有多少来自算法更新、有多少来自系统执行差异。
+  </p>
+</section>
+
+<footer>
+  <div>Trainer-Generator Mismatch：同权重为何算出不同概率</div>
+  <div class="src">
+    来源：飞书技术文档《【深度笔记】关于 Trainer-Generator Mismatch，你需要知道的一切》（2026-11-16）<br>
+    原文：<a href="https://normaluhr.github.io/zh/p/trainer-generator-consistency/" target="_blank" rel="noopener">张逸骅 · 差异来源、监控、零差异测试与故障调试</a> ·
+    延伸：<a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/" target="_blank" rel="noopener">Defeating Nondeterminism</a> ·
+    <a href="https://arxiv.org/abs/2510.11370" target="_blank" rel="noopener">R3</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var lt = document.getElementById('ltRange');
+  var lp = document.getElementById('lpRange');
+  var ld = document.getElementById('ldRange');
+  var ltVal = document.getElementById('ltVal');
+  var lpVal = document.getElementById('lpVal');
+  var ldVal = document.getElementById('ldVal');
+  var rhoOut = document.getElementById('rhoOut');
+  var rho1Out = document.getElementById('rho1Out');
+  var rho2Out = document.getElementById('rho2Out');
+  var ratioOut = document.getElementById('ratioOut');
+  var verdict = document.getElementById('verdict');
+  if (!lt || !lp || !ld || !rhoOut || !verdict) return;
+
+  function sign(n) {
+    return (n >= 0 ? '+' : '') + n.toFixed(2);
+  }
+
+  function calc() {
+    var a = Number(lt.value), b = Number(lp.value), c = Number(ld.value);
+    ltVal.textContent = a.toFixed(1);
+    lpVal.textContent = b.toFixed(1);
+    ldVal.textContent = c.toFixed(1);
+    var rho = a - c;
+    var r1 = a - b;
+    var r2 = b - c;
+    rhoOut.textContent = sign(rho);
+    rho1Out.textContent = sign(r1);
+    rho2Out.textContent = sign(r2);
+    var ratio = Math.exp(rho);
+    ratioOut.textContent = ratio.toFixed(2);
+    ratioOut.className = 'r-v' + (ratio > 1.2 ? ' hot' : '');
+
+    if (Math.abs(rho) < 1e-9) {
+      verdict.textContent = '总差异为 0：这条 token 在零差异意义下通过。但注意——评分相等不代表采样分布正确。';
+    } else if (Math.abs(r1) < 1e-9) {
+      verdict.innerHTML = '第一段已归零，剩下的 <strong>' + sign(r2) + '</strong> 仍对应 ratio <strong>' +
+        Math.exp(r2).toFixed(2) + '</strong>' + (Math.exp(r2) > 1.2 ? ' &gt; 1.2：好动作照样在更新前被 clip。' : '，未越过 1.2。');
+    } else {
+      verdict.innerHTML = '两段都有差异：<strong>' + sign(r1) + '</strong>（Trainer↔Prefill）与 <strong>' + sign(r2) +
+        '</strong>（Prefill↔Decode）。修完一段必须回来重测另一段。';
+    }
+  }
+
+  [lt, lp, ld].forEach(function (el) { el.addEventListener('input', calc); });
+  calc();
+})();
+</script>
+</body>
+</html>

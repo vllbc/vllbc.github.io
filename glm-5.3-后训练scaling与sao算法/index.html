@@ -1,350 +1,118 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content="GLM-5.3 — 后训练 scaling 与 SAO 算法 TL;DR 核心思想：复用基座，把资源堆到后训练上。GLM-5.3 的全部提升（自研 Z.ai Code Bench +50%）来自后训练 pipeline 的三处扩展——算法（SAO 单轨迹异步 RL 替代 GRPO）、框架（Slime 异步训练框架）、环境（百万级可执行 sandbox）。\n">
-<title>GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="沿用 GLM-5.2 同款 743B MoE 基座，全部增益来自后训练 pipeline：SFT → SAO 异步单轨迹 RL → OPD 在线策略蒸馏 → 百万级可执行 sandbox。">
+  <title>GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架 · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/glm-5.3-%E5%90%8E%E8%AE%AD%E7%BB%83scaling%E4%B8%8Esao%E7%AE%97%E6%B3%95/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架">
+  <meta property="og:description" content="沿用 GLM-5.2 同款 743B MoE 基座，全部增益来自后训练 pipeline：SFT → SAO 异步单轨迹 RL → OPD 在线策略蒸馏 → 百万级可执行 sandbox。">
+  <meta property="og:url" content="https://blog.vllbc.top/glm-5.3-%E5%90%8E%E8%AE%AD%E7%BB%83scaling%E4%B8%8Esao%E7%AE%97%E6%B3%95/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架">
+  <meta name="twitter:description" content="沿用 GLM-5.2 同款 743B MoE 基座，全部增益来自后训练 pipeline：SFT → SAO 异步单轨迹 RL → OPD 在线策略蒸馏 → 百万级可执行 sandbox。">
 
-<link rel="canonical" href="https://blog.vllbc.top/glm-5.3-%E5%90%8E%E8%AE%AD%E7%BB%83scaling%E4%B8%8Esao%E7%AE%97%E6%B3%95/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架">
-<meta property='og:description' content="GLM-5.3 — 后训练 scaling 与 SAO 算法 TL;DR 核心思想：复用基座，把资源堆到后训练上。GLM-5.3 的全部提升（自研 Z.ai Code Bench +50%）来自后训练 pipeline 的三处扩展——算法（SAO 单轨迹异步 RL 替代 GRPO）、框架（Slime 异步训练框架）、环境（百万级可执行 sandbox）。\n">
-<meta property='og:url' content='https://blog.vllbc.top/glm-5.3-%E5%90%8E%E8%AE%AD%E7%BB%83scaling%E4%B8%8Esao%E7%AE%97%E6%B3%95/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='reading-note/llm' /><meta property='article:tag' content='paper/rl' /><meta property='article:tag' content='glm-5.3' /><meta property='article:tag' content='sao' /><meta property='article:tag' content='slime' /><meta property='article:tag' content='agent-rl' /><meta property='article:published_time' content='2026-08-17T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-08-17T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架">
-<meta name="twitter:description" content="GLM-5.3 — 后训练 scaling 与 SAO 算法 TL;DR 核心思想：复用基座，把资源堆到后训练上。GLM-5.3 的全部提升（自研 Z.ai Code Bench +50%）来自后训练 pipeline 的三处扩展——算法（SAO 单轨迹异步 RL 替代 GRPO）、框架（Slime 异步训练框架）、环境（百万级可执行 sandbox）。\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    <aside class="sidebar right-sidebar sticky">
-        
-            
-                
-    <section class="widget archives">
-        <div class="widget-icon">
-            <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-hash" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <line x1="5" y1="9" x2="19" y2="9" />
-  <line x1="5" y1="15" x2="19" y2="15" />
-  <line x1="11" y1="4" x2="7" y2="20" />
-  <line x1="17" y1="4" x2="13" y2="20" />
-</svg>
-
-
-
-        </div>
-        <h2 class="widget-title section-title">目录</h2>
-        
-        <div class="widget--toc">
-            <nav class="toc-nav" id="TableOfContents">
-                
-  <ul>
-    <li><a href="#笔记地图">笔记地图</a></li>
-    <li><a href="#1-背景复用-glm-52提升来自后训练-scaling">§1 背景：复用 GLM-5.2，提升来自后训练 scaling</a></li>
-    <li><a href="#2-grpo-三大致命短板sao-要解决的问题">§2 GRPO 三大致命短板（SAO 要解决的问题）</a></li>
-    <li><a href="#3-sao长程-agent-rl-核心算法">§3 SAO：长程 Agent RL 核心算法</a>
-      <ul>
-        <li><a href="#一句话核心">一句话核心</a></li>
-        <li><a href="#sao-vs-grpo单次展开对比">SAO vs GRPO：单次展开对比</a></li>
-      </ul>
-    </li>
-    <li><a href="#4-sao-四大核心模块">§4 SAO 四大核心模块</a>
-      <ul>
-        <li><a href="#41-摒弃分组采样单轨迹即时更新">4.1 摒弃分组采样，单轨迹即时更新</a></li>
-        <li><a href="#42-dis双向-token-level-重要性采样">4.2 DIS：双向 Token-Level 重要性采样</a></li>
-        <li><a href="#43-面向单轨迹的价值模型优化">4.3 面向单轨迹的价值模型优化</a></li>
-        <li><a href="#44-skip-observation-gae">4.4 Skip-Observation GAE</a></li>
-      </ul>
-    </li>
-    <li><a href="#5-slime长程-rl-大规模训练框架">§5 Slime：长程 RL 大规模训练框架</a>
-      <ul>
-        <li><a href="#glm-53-阶段两大工程升级">GLM-5.3 阶段两大工程升级</a></li>
-      </ul>
-    </li>
-    <li><a href="#6-仿真环境扩展">§6 仿真环境扩展</a></li>
-    <li><a href="#7-分层-rl-训练策略">§7 分层 RL 训练策略</a></li>
-    <li><a href="#实测结果速览">实测结果速览</a></li>
-    <li><a href="#我的批注">我的批注</a></li>
-    <li><a href="#行动项">行动项</a></li>
-    <li><a href="#参考">参考</a></li>
-  </ul>
-
-            </nav>
-        </div>
-    </section>
-
-            
-        
-    </aside>
-
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/glm-5.3-%E5%90%8E%E8%AE%AD%E7%BB%83scaling%E4%B8%8Esao%E7%AE%97%E6%B3%95/">GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2026-08-17T00:00:00Z'>2026-08-17</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 7 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
-    <aside class="article-toc">
-        <details>
-            <summary>
-                <div class="article-toc-title">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-chevron-right"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M9 6l6 6l-6 6" /></svg>
-                    <span>目录</span>
-                </div>
-            </summary>
-            <nav class="toc-nav">
-                
-  <ul>
-    <li><a href="#笔记地图">笔记地图</a></li>
-    <li><a href="#1-背景复用-glm-52提升来自后训练-scaling">§1 背景：复用 GLM-5.2，提升来自后训练 scaling</a></li>
-    <li><a href="#2-grpo-三大致命短板sao-要解决的问题">§2 GRPO 三大致命短板（SAO 要解决的问题）</a></li>
-    <li><a href="#3-sao长程-agent-rl-核心算法">§3 SAO：长程 Agent RL 核心算法</a>
-      <ul>
-        <li><a href="#一句话核心">一句话核心</a></li>
-        <li><a href="#sao-vs-grpo单次展开对比">SAO vs GRPO：单次展开对比</a></li>
-      </ul>
-    </li>
-    <li><a href="#4-sao-四大核心模块">§4 SAO 四大核心模块</a>
-      <ul>
-        <li><a href="#41-摒弃分组采样单轨迹即时更新">4.1 摒弃分组采样，单轨迹即时更新</a></li>
-        <li><a href="#42-dis双向-token-level-重要性采样">4.2 DIS：双向 Token-Level 重要性采样</a></li>
-        <li><a href="#43-面向单轨迹的价值模型优化">4.3 面向单轨迹的价值模型优化</a></li>
-        <li><a href="#44-skip-observation-gae">4.4 Skip-Observation GAE</a></li>
-      </ul>
-    </li>
-    <li><a href="#5-slime长程-rl-大规模训练框架">§5 Slime：长程 RL 大规模训练框架</a>
-      <ul>
-        <li><a href="#glm-53-阶段两大工程升级">GLM-5.3 阶段两大工程升级</a></li>
-      </ul>
-    </li>
-    <li><a href="#6-仿真环境扩展">§6 仿真环境扩展</a></li>
-    <li><a href="#7-分层-rl-训练策略">§7 分层 RL 训练策略</a></li>
-    <li><a href="#实测结果速览">实测结果速览</a></li>
-    <li><a href="#我的批注">我的批注</a></li>
-    <li><a href="#行动项">行动项</a></li>
-    <li><a href="#参考">参考</a></li>
-  </ul>
 
-            </nav>
-        </details>
-    </aside>
-    
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--teal"></i>LLM 架构
+        </span><span class="mg-sep">·</span>
+          <time datetime="2026-08-17">2026.08.17</time><span class="mg-sep">·</span>
+          <a class="mg-meta-link" href="https://www.zhihu.com/p/1949407813409102018" target="_blank" rel="noopener">原文 ↗</a></div><h1 class="mg-article-head__title" id="mg-article-title">GLM-5.3 阅读笔记 — 后训练 scaling、SAO 算法与 Slime 框架</h1><div class="mg-vr-strip">
+        <span>本篇配有单页交互式精读：<strong>GLM-5.3 后训练与 SAO</strong></span>
+        <a href="/visual-reading/glm-5-3-posttraining-sao/">打开交互精读 →</a>
+      </div><details class="mg-key-idea">
+        <summary>核心提要</summary>
+        <div class="mg-key-idea__body">沿用 GLM-5.2 同款 743B MoE 基座，全部增益来自后训练 pipeline：SFT → SAO 异步单轨迹 RL → OPD 在线策略蒸馏 → 百万级可执行 sandbox。</div>
+      </details></div>
+  </header>
 
-    <section class="article-content">
-    
-    
-    <h1 id="glm-53--后训练-scaling-与-sao-算法"><a href="#glm-53--%e5%90%8e%e8%ae%ad%e7%bb%83-scaling-%e4%b8%8e-sao-%e7%ae%97%e6%b3%95" class="header-anchor"></a>GLM-5.3 — 后训练 scaling 与 SAO 算法
-</h1><blockquote class="alert alert-info">
-        <div class="alert-header">
-            <span class="alert-icon"></span>
-            <span class="alert-title">TL;DR</span>
-        </div>
-        <div class="alert-body">
-            <p><strong>核心思想</strong>：复用基座，把资源堆到<strong>后训练</strong>上。GLM-5.3 的全部提升（自研 Z.ai Code Bench +50%）来自后训练 pipeline 的三处扩展——<strong>算法</strong>（SAO 单轨迹异步 RL 替代 GRPO）、<strong>框架</strong>（Slime 异步训练框架）、<strong>环境</strong>（百万级可执行 sandbox）。</p>
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <h1 id="glm-53--后训练-scaling-与-sao-算法">GLM-5.3 — 后训练 scaling 与 SAO 算法</h1>
+<aside class="mg-callout mg-callout--info">
+      <div class="mg-callout__head">TL;DR</div>
+      <div class="mg-callout__body"><p><strong>核心思想</strong>：复用基座，把资源堆到<strong>后训练</strong>上。GLM-5.3 的全部提升（自研 Z.ai Code Bench +50%）来自后训练 pipeline 的三处扩展——<strong>算法</strong>（SAO 单轨迹异步 RL 替代 GRPO）、<strong>框架</strong>（Slime 异步训练框架）、<strong>环境</strong>（百万级可执行 sandbox）。</p>
 <p><strong>最大收获</strong>：SAO 解决了 GRPO 在长程 Agent 任务上的三个致命短板——算力空转、策略坍塌、训练-推理不一致。技术栈对齐 [[LLM Training/RLHF/GRPO训练排查：策略坍塌 vs 训练崩溃]] 的问题描述。</p>
-<p><strong>为什么重要</strong>：长程 Agent RL 是当前 LLM 在代码、渗透、SWE 任务上的核心瓶颈。SAO + Skip-Observation GAE 给出了一套&quot;训练与线上采样同形态&quot;的方案。</p>
-        </div>
-    </blockquote>
-<h2 id="笔记地图"><a href="#%e7%ac%94%e8%ae%b0%e5%9c%b0%e5%9b%be" class="header-anchor"></a>笔记地图
-</h2><blockquote class="alert alert-tip">
-        <div class="alert-header">
-            <span class="alert-icon">💡</span>
-            <span class="alert-title">阅读状态（点击展开 Meta Bind 按钮）</span>
-        </div>
-        <div class="alert-body">
-            <div class="highlight"><pre tabindex="0" class="chroma"><code class="language-fallback" data-lang="fallback"><span class="line"><span class="cl">button
+<p><strong>为什么重要</strong>：长程 Agent RL 是当前 LLM 在代码、渗透、SWE 任务上的核心瓶颈。SAO + Skip-Observation GAE 给出了一套&quot;训练与线上采样同形态&quot;的方案。</p></div>
+    </aside><h2 id="笔记地图">笔记地图</h2>
+<details class="mg-callout mg-callout--tip">
+      <summary class="mg-callout__head">阅读状态（点击展开 Meta Bind 按钮）</summary>
+      <div class="mg-callout__body"><div class="highlight"><pre tabindex="0" class="chroma"><code class="language-fallback" data-lang="fallback"><span class="line"><span class="cl">button
 </span></span><span class="line"><span class="cl">type: cycle
 </span></span><span class="line"><span class="cl">id: read-status
 </span></span><span class="line"><span class="cl">cycle: [todo, in-progress, done]
@@ -363,87 +131,67 @@
 <li><input disabled="" type="checkbox"> §5 Slime 框架</li>
 <li><input disabled="" type="checkbox"> §6 仿真环境扩展</li>
 <li><input disabled="" type="checkbox"> §7 分层 RL 训练策略</li>
-</ul>
-        </div>
-    </blockquote>
+</ul></div>
+    </details><hr>
+<h2 id="1-背景复用-glm-52提升来自后训练-scaling">§1 背景：复用 GLM-5.2，提升来自后训练 scaling</h2>
+<p>GLM-5.3 沿用 GLM-5.2 同款 <strong>743B MoE 基座</strong>（单次激活 40B 参数），不做基座重训，把算力全压到后训练 pipeline：</p>
+<div class="mermaid mg-mermaid-diagram">flowchart LR
+    A[SFT 指令微调] --&gt; B[SAO 异步强化学习]
+    B --&gt; C[OPD 在线策略蒸馏]
+    C --&gt; D[百万级可执行 sandbox 迭代]
+    D --&gt;|反馈| B</div>
+<details class="mg-callout mg-callout--note" open>
+      <summary class="mg-callout__head">IndexShare（一句话说明：1M 上下文、128K 单轮输出的长程存储底座）</summary>
+      <div class="mg-callout__body"><p>超长上下文高效存储，支撑 <strong>1M 上下文 / 128K 单轮输出</strong>，让多轮长程 Agent 任务不再被 context 截断。本文后续讨论的&quot;长程任务&quot;都建立在这个存储底座之上。</p></div>
+    </details><p>主线增益集中在<strong>后训练</strong>——环境扩展、任务多样性扩展、RL Infra 优化。</p>
 <hr>
-<h2 id="1-背景复用-glm-52提升来自后训练-scaling"><a href="#1-%e8%83%8c%e6%99%af%e5%a4%8d%e7%94%a8-glm-52%e6%8f%90%e5%8d%87%e6%9d%a5%e8%87%aa%e5%90%8e%e8%ae%ad%e7%bb%83-scaling" class="header-anchor"></a>§1 背景：复用 GLM-5.2，提升来自后训练 scaling
-</h2><p>GLM-5.3 沿用 GLM-5.2 同款 <strong>743B MoE 基座</strong>（单次激活 40B 参数），不做基座重训，把算力全压到后训练 pipeline：</p>
-<pre class="mermaid" style="visibility:hidden">flowchart LR
-    A[SFT 指令微调] --> B[SAO 异步强化学习]
-    B --> C[OPD 在线策略蒸馏]
-    C --> D[百万级可执行 sandbox 迭代]
-    D -->|反馈| B</pre><blockquote class="alert alert-note">
-        <div class="alert-header">
-            <span class="alert-icon">📝</span>
-            <span class="alert-title">IndexShare（一句话说明：1M 上下文、128K 单轮输出的长程存储底座）</span>
-        </div>
-        <div class="alert-body">
-            <p>超长上下文高效存储，支撑 <strong>1M 上下文 / 128K 单轮输出</strong>，让多轮长程 Agent 任务不再被 context 截断。本文后续讨论的&quot;长程任务&quot;都建立在这个存储底座之上。</p>
-        </div>
-    </blockquote>
-<p>主线增益集中在<strong>后训练</strong>——环境扩展、任务多样性扩展、RL Infra 优化。</p>
-<hr>
-<h2 id="2-grpo-三大致命短板sao-要解决的问题"><a href="#2-grpo-%e4%b8%89%e5%a4%a7%e8%87%b4%e5%91%bd%e7%9f%ad%e6%9d%bfsao-%e8%a6%81%e8%a7%a3%e5%86%b3%e7%9a%84%e9%97%ae%e9%a2%98" class="header-anchor"></a>§2 GRPO 三大致命短板（SAO 要解决的问题）
-</h2><p>主流 GRPO 是 <strong>无 Critic + 分组同步</strong> 训练：同一个 prompt 生成 N 条轨迹，<strong>必须等组内最慢那条跑完</strong> 才更新模型。短问答没问题，但 Agent 任务轨迹长短差距巨大，问题集中爆发：</p>
+<h2 id="2-grpo-三大致命短板sao-要解决的问题">§2 GRPO 三大致命短板（SAO 要解决的问题）</h2>
+<p>主流 GRPO 是 <strong>无 Critic + 分组同步</strong> 训练：同一个 prompt 生成 N 条轨迹，<strong>必须等组内最慢那条跑完</strong> 才更新模型。短问答没问题，但 Agent 任务轨迹长短差距巨大，问题集中爆发：</p>
 <ol>
 <li><strong>算力大量空转</strong>：长尾任务让 GPU 集群等最慢那条；快轨迹已经返回的 GPU 闲着没事干。</li>
 <li><strong>训练上限极低</strong>：同步分组放大离策略偏差，长轨迹 Agent-GRPO 容易<strong>策略坍塌</strong> + 信用分配困难。</li>
 <li><strong>线上不兼容</strong>：真实沙箱、在线业务单次交互只返回<strong>单条</strong>轨迹，分组逻辑和线上推理天然割裂。</li>
 </ol>
-
-    <blockquote>
-        <p>这三点刚好对应 [[LLM Training/RLHF/GRPO训练排查：策略坍塌 vs 训练崩溃]] 提到的症状。</p>
-
-    </blockquote>
-<hr>
-<h2 id="3-sao长程-agent-rl-核心算法"><a href="#3-sao%e9%95%bf%e7%a8%8b-agent-rl-%e6%a0%b8%e5%bf%83%e7%ae%97%e6%b3%95" class="header-anchor"></a>§3 SAO：长程 Agent RL 核心算法
-</h2><p><strong>SAO = Single-Rollout Asynchronous Optimization</strong>（单轨迹异步优化）。</p>
-<h3 id="一句话核心"><a href="#%e4%b8%80%e5%8f%a5%e8%af%9d%e6%a0%b8%e5%bf%83" class="header-anchor"></a>一句话核心
-</h3>
-    <blockquote>
-        <p><strong>每条轨迹生成完毕就立即送入训练缓冲区</strong>，推理采样与模型训练完全解耦，消除&quot;等最慢样本&quot;的算力浪费。</p>
-
-    </blockquote>
-<p>代价是<strong>梯度方差升高</strong>，所以 SAO <strong>重新引入 Actor-Critic 价值网络</strong> 补偿单轨迹的高方差——这跟传统认知的&quot;GRPO 摒弃 Critic&quot;路线相反。</p>
-<h3 id="sao-vs-grpo单次展开对比"><a href="#sao-vs-grpo%e5%8d%95%e6%ac%a1%e5%b1%95%e5%bc%80%e5%af%b9%e6%af%94" class="header-anchor"></a>SAO vs GRPO：单次展开对比
-</h3><pre class="mermaid" style="visibility:hidden">sequenceDiagram
+<blockquote><p>这三点刚好对应 [[LLM Training/RLHF/GRPO训练排查：策略坍塌 vs 训练崩溃]] 提到的症状。</p>
+</blockquote><hr>
+<h2 id="3-sao长程-agent-rl-核心算法">§3 SAO：长程 Agent RL 核心算法</h2>
+<p><strong>SAO = Single-Rollout Asynchronous Optimization</strong>（单轨迹异步优化）。</p>
+<h3 id="一句话核心">一句话核心</h3>
+<blockquote><p><strong>每条轨迹生成完毕就立即送入训练缓冲区</strong>，推理采样与模型训练完全解耦，消除&quot;等最慢样本&quot;的算力浪费。</p>
+</blockquote><p>代价是<strong>梯度方差升高</strong>，所以 SAO <strong>重新引入 Actor-Critic 价值网络</strong> 补偿单轨迹的高方差——这跟传统认知的&quot;GRPO 摒弃 Critic&quot;路线相反。</p>
+<h3 id="sao-vs-grpo单次展开对比">SAO vs GRPO：单次展开对比</h3>
+<div class="mermaid mg-mermaid-diagram">sequenceDiagram
     participant R as Rollout 推理
     participant B as 训练缓冲区
     participant M as 模型更新
 
     Note over R,M: GRPO（同步分组）
-    R->>R: 同 prompt 生成 N 条轨迹
+    R-&gt;&gt;R: 同 prompt 生成 N 条轨迹
     Note right of R: 等最慢那条
-    R->>B: 整批送入
-    B->>M: 一次更新
+    R-&gt;&gt;B: 整批送入
+    B-&gt;&gt;M: 一次更新
 
     Note over R,M: SAO（单轨迹异步）
-    R->>B: 第 1 条完成即送入
-    B->>M: 立即更新（与推理并行）
-    R->>B: 第 2 条完成即送入
-    B->>M: 立即更新
-    Note right of M: 不维护老策略 π_old，复用 rollout 输出的 token logp</pre><blockquote class="alert alert-quote">
-        <div class="alert-header">
-            <span class="alert-icon"></span>
-            <span class="alert-title">作者观察（关键论断）</span>
-        </div>
-        <div class="alert-body">
-            <p>对于 SAO 而言，每条轨迹一旦生成完毕，即可立即用于训练；相比之下，GRPO 必须等到同一组内的所有轨迹均生成完毕后，才能开始训练。</p>
-        </div>
-    </blockquote>
-<hr>
-<h2 id="4-sao-四大核心模块"><a href="#4-sao-%e5%9b%9b%e5%a4%a7%e6%a0%b8%e5%bf%83%e6%a8%a1%e5%9d%97" class="header-anchor"></a>§4 SAO 四大核心模块
-</h2><h3 id="41-摒弃分组采样单轨迹即时更新"><a href="#41-%e6%91%92%e5%bc%83%e5%88%86%e7%bb%84%e9%87%87%e6%a0%b7%e5%8d%95%e8%bd%a8%e8%bf%b9%e5%8d%b3%e6%97%b6%e6%9b%b4%e6%96%b0" class="header-anchor"></a>4.1 摒弃分组采样，单轨迹即时更新
-</h3><ul>
+    R-&gt;&gt;B: 第 1 条完成即送入
+    B-&gt;&gt;M: 立即更新（与推理并行）
+    R-&gt;&gt;B: 第 2 条完成即送入
+    B-&gt;&gt;M: 立即更新
+    Note right of M: 不维护老策略 π_old，复用 rollout 输出的 token logp</div>
+<aside class="mg-callout mg-callout--quote">
+      <div class="mg-callout__head">作者观察（关键论断）</div>
+      <div class="mg-callout__body"><p>对于 SAO 而言，每条轨迹一旦生成完毕，即可立即用于训练；相比之下，GRPO 必须等到同一组内的所有轨迹均生成完毕后，才能开始训练。</p></div>
+    </aside><hr>
+<h2 id="4-sao-四大核心模块">§4 SAO 四大核心模块</h2>
+<h3 id="41-摒弃分组采样单轨迹即时更新">4.1 摒弃分组采样，单轨迹即时更新</h3>
+<ul>
 <li><strong>移除</strong> GRPO 同一 prompt 生成多条样本的分组范式</li>
 <li>每条轨迹生成完毕 → <strong>直接送入训练缓冲区</strong></li>
 <li>推理采样与训练完全<strong>解耦</strong></li>
 <li>副作用：梯度方差升高 → <strong>重新引入 Actor-Critic</strong></li>
 </ul>
-<h3 id="42-dis双向-token-level-重要性采样"><a href="#42-dis%e5%8f%8c%e5%90%91-token-level-%e9%87%8d%e8%a6%81%e6%80%a7%e9%87%87%e6%a0%b7" class="header-anchor"></a>4.2 DIS：双向 Token-Level 重要性采样
-</h3><p>异步训练下，推理侧与训练侧模型版本<strong>持续错位</strong>，极易产生离策略偏差。</p>
-<div class="table-wrapper"><table>
+<h3 id="42-dis双向-token-level-重要性采样">4.2 DIS：双向 Token-Level 重要性采样</h3>
+<p>异步训练下，推理侧与训练侧模型版本<strong>持续错位</strong>，极易产生离策略偏差。</p>
+<table>
   <thead>
       <tr>
           <th>维度</th>
@@ -473,48 +221,45 @@
           <td><strong>直接从梯度计算中剔除越界 token</strong></td>
       </tr>
   </tbody>
-</table></div>
-
-    <blockquote>
-        <p><strong>关键意义</strong>：token 粒度的双向约束从根源缓解异步训练震荡，是 SAO <strong>千步稳定训练</strong>的关键。</p>
-
-    </blockquote>
-<h3 id="43-面向单轨迹的价值模型优化"><a href="#43-%e9%9d%a2%e5%90%91%e5%8d%95%e8%bd%a8%e8%bf%b9%e7%9a%84%e4%bb%b7%e5%80%bc%e6%a8%a1%e5%9e%8b%e4%bc%98%e5%8c%96" class="header-anchor"></a>4.3 面向单轨迹的价值模型优化
-</h3><p>单轨迹缺组内对比基线，价值模型估计精度直接决定训练效果。三层约束：</p>
+</table>
+<blockquote><p><strong>关键意义</strong>：token 粒度的双向约束从根源缓解异步训练震荡，是 SAO <strong>千步稳定训练</strong>的关键。</p>
+</blockquote><h3 id="43-面向单轨迹的价值模型优化">4.3 面向单轨迹的价值模型优化</h3>
+<p>单轨迹缺组内对比基线，价值模型估计精度直接决定训练效果。三层约束：</p>
 <ol>
 <li><strong>Critic 更新频次 = 策略网络 × 2</strong>：让价值估计快速跟进策略迭代</li>
 <li><strong>冻结注意力层，仅微调 MoE 专家投影</strong>：复用预训练语义能力，规避梯度爆炸（与 [[LLM Architecture/basic/MoE]] 的稀疏激活设计呼应）</li>
 <li><strong>扩充价值模型预训练数据集</strong>：改善冷启动阶段价值预估不准</li>
 </ol>
-<h3 id="44-skip-observation-gae"><a href="#44-skip-observation-gae" class="header-anchor"></a>4.4 Skip-Observation GAE
-</h3><p>Agent 轨迹是 <strong>模型动作 → 环境观测 → 模型动作</strong> 交替形态，<strong>环境观测 Token 由外部沙箱生成</strong>，不属于模型输出。</p>
+<h3 id="44-skip-observation-gae">4.4 Skip-Observation GAE</h3>
+<p>Agent 轨迹是 <strong>模型动作 → 环境观测 → 模型动作</strong> 交替形态，<strong>环境观测 Token 由外部沙箱生成</strong>，不属于模型输出。</p>
 <p>传统 GAE 跨观测边界计算优势值 → 引入外部噪声。</p>
 <p><strong>Skip-Observation GAE</strong> 跳过全部环境观测 Token，仅在模型自身生成的动作 Token 之间计算时序优势——长代码、渗透攻防这类长轨迹的训练精度显著提升。在 SAO 之上，<strong>CompactionRL</strong> 进一步把上下文压缩逻辑纳入 RL 训练流程，让增益不局限于短样本场景。</p>
 <hr>
-<h2 id="5-slime长程-rl-大规模训练框架"><a href="#5-slime%e9%95%bf%e7%a8%8b-rl-%e5%a4%a7%e8%a7%84%e6%a8%a1%e8%ae%ad%e7%bb%83%e6%a1%86%e6%9e%b6" class="header-anchor"></a>§5 Slime：长程 RL 大规模训练框架
-</h2><p>工程层面在 <strong>Megatron 训练引擎 + SGLang 推理采样</strong> 之上做打通，新增 sandbox / tool 无需改动主训练循环。</p>
-<pre class="mermaid" style="visibility:hidden">flowchart TB
+<h2 id="5-slime长程-rl-大规模训练框架">§5 Slime：长程 RL 大规模训练框架</h2>
+<p>工程层面在 <strong>Megatron 训练引擎 + SGLang 推理采样</strong> 之上做打通，新增 sandbox / tool 无需改动主训练循环。</p>
+<div class="mermaid mg-mermaid-diagram">flowchart TB
     subgraph 训练侧
-        M[Megatron 引擎<br/>策略网络]
+        M[Megatron 引擎&lt;br/&gt;策略网络]
         C[Critic 价值网络]
     end
     subgraph 推理侧
-        S[SGLang 推理采样<br/>单轨迹异步]
-        SB[可执行 sandbox<br/>环境反馈]
+        S[SGLang 推理采样&lt;br/&gt;单轨迹异步]
+        SB[可执行 sandbox&lt;br/&gt;环境反馈]
     end
     subgraph 调度
         SC[长短轨迹负载感知调度]
         LC[分层本地缓存]
         MT[multi-teacher OPD 预取]
     end
-    S --> SB --> S
-    S -->|完成即推送| M
-    M -->|参数更新| S
-    C -.->|价值估计| M
-    SC --> S
-    LC --> M
-    MT --> M</pre><h3 id="glm-53-阶段两大工程升级"><a href="#glm-53-%e9%98%b6%e6%ae%b5%e4%b8%a4%e5%a4%a7%e5%b7%a5%e7%a8%8b%e5%8d%87%e7%ba%a7" class="header-anchor"></a>GLM-5.3 阶段两大工程升级
-</h3><p><strong>升级一：OPD 在线策略蒸馏全维度扩展</strong>（解决多轮 SAO 训练后的灾难性遗忘）</p>
+    S --&gt; SB --&gt; S
+    S --&gt;|完成即推送| M
+    M --&gt;|参数更新| S
+    C -.-&gt;|价值估计| M
+    SC --&gt; S
+    LC --&gt; M
+    MT --&gt; M</div>
+<h3 id="glm-53-阶段两大工程升级">GLM-5.3 阶段两大工程升级</h3>
+<p><strong>升级一：OPD 在线策略蒸馏全维度扩展</strong>（解决多轮 SAO 训练后的灾难性遗忘）</p>
 <ul>
 <li>新增 <strong>top-k / top-p / 全词表</strong> 粒度 OPD</li>
 <li>将 <strong>SFT、推理 RL、Agent RL</strong> 不同训练阶段模型作为<strong>多教师</strong>，统一复习巩固对话、代码、工具能力</li>
@@ -528,8 +273,8 @@
 <li><strong>长时序代码 RL 场景整体训练吞吐量提升 2.3 倍</strong></li>
 </ul>
 <hr>
-<h2 id="6-仿真环境扩展"><a href="#6-%e4%bb%bf%e7%9c%9f%e7%8e%af%e5%a2%83%e6%89%a9%e5%b1%95" class="header-anchor"></a>§6 仿真环境扩展
-</h2><p>不再用简单习题数据集，搭建海量 <strong>可执行、可验证、贴近真实工程师工作</strong> 的长周期 sandbox（任务复杂度 = 资深工程师数日工作量）：</p>
+<h2 id="6-仿真环境扩展">§6 仿真环境扩展</h2>
+<p>不再用简单习题数据集，搭建海量 <strong>可执行、可验证、贴近真实工程师工作</strong> 的长周期 sandbox（任务复杂度 = 资深工程师数日工作量）：</p>
 <ul>
 <li><strong>Research Agent 提取任务模式</strong>：从真实工程、安全工作流收集模式 → 带多步依赖和隐藏状态的可运行长时序环境</li>
 <li><strong>Judge Agent 验证可解性</strong>：专门的评判 agent 尝试完成每个任务，确认可解</li>
@@ -537,8 +282,8 @@
 <li><strong>三重校验</strong>：oracle / no-op / unsolved-state 三层检查 → 产出可直接训练的<strong>二元奖励</strong></li>
 </ul>
 <hr>
-<h2 id="7-分层-rl-训练策略"><a href="#7-%e5%88%86%e5%b1%82-rl-%e8%ae%ad%e7%bb%83%e7%ad%96%e7%95%a5" class="header-anchor"></a>§7 分层 RL 训练策略
-</h2><div class="table-wrapper"><table>
+<h2 id="7-分层-rl-训练策略">§7 分层 RL 训练策略</h2>
+<table>
   <thead>
       <tr>
           <th>层级</th>
@@ -567,11 +312,11 @@
           <td>平衡专项训练带来的基础对话能力遗忘</td>
       </tr>
   </tbody>
-</table></div>
+</table>
 <p><strong>关键 trick</strong>：<strong>SAO with compaction</strong>（带上下文压缩的 SAO），让能力增益能稳定作用于长时序任务，而不限于短样本场景——这是长代码、长渗透任务能持续提升的原因之一。</p>
 <hr>
-<h2 id="实测结果速览"><a href="#%e5%ae%9e%e6%b5%8b%e7%bb%93%e6%9e%9c%e9%80%9f%e8%a7%88" class="header-anchor"></a>实测结果速览
-</h2><div class="table-wrapper"><table>
+<h2 id="实测结果速览">实测结果速览</h2>
+<table>
   <thead>
       <tr>
           <th>模型</th>
@@ -601,20 +346,16 @@
           <td>≈33%</td>
       </tr>
   </tbody>
-</table></div>
-
-    <blockquote>
-        <p>原文要点：<strong>同等任务完成精度下，GLM-5.3 输出 token 更少</strong>——</p>
+</table>
+<blockquote><p>原文要点：<strong>同等任务完成精度下，GLM-5.3 输出 token 更少</strong>——</p>
 <ul>
 <li>高难度任务仅需 <strong>50K</strong> 输出 token，精度超过 Claude Opus 4.8（120K token）</li>
 <li>最高算力档位 <strong>75K token 即可达 34.5%</strong>，前代 GLM-5.2 需要 <strong>96K token 仅 23.4%</strong></li>
 </ul>
-
-    </blockquote>
-<p><strong>涌现现象</strong>：仅在训练集中<strong>增加漏洞审计类环境</strong>，未专门针对攻防做定向优化，但模型长程推理能力同步催生出<strong>完整漏洞利用链规划能力</strong>。</p>
+</blockquote><p><strong>涌现现象</strong>：仅在训练集中<strong>增加漏洞审计类环境</strong>，未专门针对攻防做定向优化，但模型长程推理能力同步催生出<strong>完整漏洞利用链规划能力</strong>。</p>
 <hr>
-<h2 id="我的批注"><a href="#%e6%88%91%e7%9a%84%e6%89%b9%e6%b3%a8" class="header-anchor"></a>我的批注
-</h2><ul>
+<h2 id="我的批注">我的批注</h2>
+<ul>
 <li>⚡ <strong>核心洞察</strong>：SAO 的本质是用&quot;工程异步 + Critic 补偿&quot;换&quot;GRPO 分组同步&quot;，把训练节奏拉齐到线上推理节奏，训练-推理一致性大幅提升。</li>
 <li>⚡ <strong>Skip-Observation GAE</strong> 是个非常优雅的小 trick——把环境观测 Token 当作&quot;不可微的外部信号&quot;从优势估计里隔离，避免信用分配被污染。</li>
 <li>❓ <strong>Critic 仅微调 MoE 专家投影层</strong>——这是不是意味着 Critic 的输入表征沿用策略网络？两个网络怎么共享底层 embedding？</li>
@@ -623,176 +364,234 @@
 <li>🔗 与 [[LLM Training/RLHF/SFT、RL 与 OPD：分布视角]] 串联：OPD 在 SLIME 里被作为&quot;防止多阶段训练灾难性遗忘&quot;的关键。</li>
 </ul>
 <hr>
-<h2 id="行动项"><a href="#%e8%a1%8c%e5%8a%a8%e9%a1%b9" class="header-anchor"></a>行动项
-</h2><ul>
-<li><input disabled="" type="checkbox"> 阅读 arxiv 原文 <a class="link" href="https://link.zhihu.com/?target=https://www.arxiv.org/pdf/2607.07508"  target="_blank" rel="noopener"
-    >2607.07508</a> 中关于 Skip-Observation GAE 的数学推导</li>
-<li><input disabled="" type="checkbox"> 在 <code>slime</code> 仓库 (<a class="link" href="https://github.com/THUDM/slime"  target="_blank" rel="noopener"
-    >THUDM/slime</a>) 中查找 SAO 的开源实现</li>
+<h2 id="行动项">行动项</h2>
+<ul>
+<li><input disabled="" type="checkbox"> 阅读 arxiv 原文 <a href="https://link.zhihu.com/?target=https://www.arxiv.org/pdf/2607.07508">2607.07508</a> 中关于 Skip-Observation GAE 的数学推导</li>
+<li><input disabled="" type="checkbox"> 在 <code>slime</code> 仓库 (<a href="https://github.com/THUDM/slime">THUDM/slime</a>) 中查找 SAO 的开源实现</li>
 <li><input disabled="" type="checkbox"> 对照 [[LLM Training/RLHF/GRPO训练排查：策略坍塌 vs 训练崩溃]]，整理一份 &ldquo;GRPO → SAO 迁移 checklist&rdquo;</li>
 <li><input disabled="" type="checkbox"> 调研 CompactionRL 的实现细节——上下文压缩作为可微操作纳入 RL</li>
 </ul>
 <hr>
-<h2 id="参考"><a href="#%e5%8f%82%e8%80%83" class="header-anchor"></a>参考
-</h2><ul>
-<li><a class="link" href="https://link.zhihu.com/?target=https%3A//z.ai/blog/glm-5.3"  target="_blank" rel="noopener"
-    >z.ai/blog/glm-5.3</a></li>
-<li><a class="link" href="https://link.zhihu.com/?target=https%3A//www.arxiv.org/pdf/2607.07508"  target="_blank" rel="noopener"
-    >arxiv.org/pdf/2607.0750</a></li>
+<h2 id="参考">参考</h2>
+<ul>
+<li><a href="https://link.zhihu.com/?target=https%3A//z.ai/blog/glm-5.3">z.ai/blog/glm-5.3</a></li>
+<li><a href="https://link.zhihu.com/?target=https%3A//www.arxiv.org/pdf/2607.07508">arxiv.org/pdf/2607.0750</a></li>
 <li>原文章配图（知乎）：
 <ul>
-<li><img alt="GLM-5.2 整体架构" class="gallery-image" data-flex-basis="400px" data-flex-grow="167" height="862" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://pic3.zhimg.com/v2-88c8c95b5a0e9054e84b745bf507f1cc_1440w.jpg" width="1440"></li>
-<li><img alt="SAO 单次展开概览" class="gallery-image" data-flex-basis="743px" data-flex-grow="309" height="465" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://pic2.zhimg.com/v2-1b586295ef983877d98fe8e32c722ecd_1440w.jpg" width="1440"></li>
-<li><img alt="SAO 实测对照" class="gallery-image" data-flex-basis="644px" data-flex-grow="268" height="536" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://pic4.zhimg.com/v2-ed69c58b4adcefe138b2faa0a4951d0b_1440w.jpg" width="1440"></li>
-<li><img alt="Slime 框架" class="gallery-image" data-flex-basis="471px" data-flex-grow="196" height="733" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://pic2.zhimg.com/v2-a4ea78a16dc6b81ec268ff70b3d93b77_1440w.jpg" width="1440"></li>
-<li><img alt="token 效率对比" class="gallery-image" data-flex-basis="388px" data-flex-grow="161" height="889" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://pic4.zhimg.com/v2-13867514e42ae4b83bd2345e8231edfb_1440w.jpg" width="1440"></li>
-<li><img alt="漏洞挖掘能力" class="gallery-image" data-flex-basis="653px" data-flex-grow="272" height="529" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://pica.zhimg.com/v2-437556c74b8182b0bc3534a369f82f2a_1440w.jpg" width="1440"></li>
+<li><img src="https://pic3.zhimg.com/v2-88c8c95b5a0e9054e84b745bf507f1cc_1440w.jpg" alt="GLM-5.2 整体架构"></li>
+<li><img src="https://pic2.zhimg.com/v2-1b586295ef983877d98fe8e32c722ecd_1440w.jpg" alt="SAO 单次展开概览"></li>
+<li><img src="https://pic4.zhimg.com/v2-ed69c58b4adcefe138b2faa0a4951d0b_1440w.jpg" alt="SAO 实测对照"></li>
+<li><img src="https://pic2.zhimg.com/v2-a4ea78a16dc6b81ec268ff70b3d93b77_1440w.jpg" alt="Slime 框架"></li>
+<li><img src="https://pic4.zhimg.com/v2-13867514e42ae4b83bd2345e8231edfb_1440w.jpg" alt="token 效率对比"></li>
+<li><img src="https://pica.zhimg.com/v2-437556c74b8182b0bc3534a369f82f2a_1440w.jpg" alt="漏洞挖掘能力"></li>
 </ul>
 </li>
 </ul>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/reading-note/llm/">Reading-Note/Llm</a>
-        
-            <a href="/tags/paper/rl/">Paper/Rl</a>
-        
-            <a href="/tags/glm-5.3/">GLM-5.3</a>
-        
-            <a href="/tags/sao/">Sao</a>
-        
-            <a href="/tags/slime/">Slime</a>
-        
-            <a href="/tags/agent-rl/">Agent-Rl</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
-</footer>
-
-
-    
-
-
-
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
-
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
-    }
-</script>
-
-    <div class="mermaid-modal" id="mermaid-modal">
-    <div class="mermaid-modal-header">
-        <div class="mermaid-modal-controls">
-            <button data-zoom="-1">− Zoom Out</button>
-            <button data-zoom="0">Reset (100%)</button>
-            <button data-zoom="1">+ Zoom In</button>
-            <button data-zoom="fit">Fit to Screen</button>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/reading-note/llm/">#reading-note/llm</a><a href="/tags/paper/rl/">#paper/rl</a><a href="/tags/glm-5.3/">#glm-5.3</a><a href="/tags/sao/">#sao</a><a href="/tags/slime/">#slime</a><a href="/tags/agent-rl/">#agent-rl</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/llm%E5%85%AB%E8%82%A1%E5%AF%BC%E8%A7%88/">LLM 八股导览</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/nope/">NoPE</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents">
+  <ul>
+    <li><a href="#笔记地图">笔记地图</a></li>
+    <li><a href="#1-背景复用-glm-52提升来自后训练-scaling">§1 背景：复用 GLM-5.2，提升来自后训练 scaling</a></li>
+    <li><a href="#2-grpo-三大致命短板sao-要解决的问题">§2 GRPO 三大致命短板（SAO 要解决的问题）</a></li>
+    <li><a href="#3-sao长程-agent-rl-核心算法">§3 SAO：长程 Agent RL 核心算法</a>
+      <ul>
+        <li><a href="#一句话核心">一句话核心</a></li>
+        <li><a href="#sao-vs-grpo单次展开对比">SAO vs GRPO：单次展开对比</a></li>
+      </ul>
+    </li>
+    <li><a href="#4-sao-四大核心模块">§4 SAO 四大核心模块</a>
+      <ul>
+        <li><a href="#41-摒弃分组采样单轨迹即时更新">4.1 摒弃分组采样，单轨迹即时更新</a></li>
+        <li><a href="#42-dis双向-token-level-重要性采样">4.2 DIS：双向 Token-Level 重要性采样</a></li>
+        <li><a href="#43-面向单轨迹的价值模型优化">4.3 面向单轨迹的价值模型优化</a></li>
+        <li><a href="#44-skip-observation-gae">4.4 Skip-Observation GAE</a></li>
+      </ul>
+    </li>
+    <li><a href="#5-slime长程-rl-大规模训练框架">§5 Slime：长程 RL 大规模训练框架</a>
+      <ul>
+        <li><a href="#glm-53-阶段两大工程升级">GLM-5.3 阶段两大工程升级</a></li>
+      </ul>
+    </li>
+    <li><a href="#6-仿真环境扩展">§6 仿真环境扩展</a></li>
+    <li><a href="#7-分层-rl-训练策略">§7 分层 RL 训练策略</a></li>
+    <li><a href="#实测结果速览">实测结果速览</a></li>
+    <li><a href="#我的批注">我的批注</a></li>
+    <li><a href="#行动项">行动项</a></li>
+    <li><a href="#参考">参考</a></li>
+  </ul>
+</nav>
         </div>
-        <button class="mermaid-modal-close" id="mermaid-modal-close">✕ Close (Esc)</button>
-    </div>
-    <div class="mermaid-modal-body" id="mermaid-modal-body">
-        <div class="mermaid-modal-content" id="mermaid-modal-content"></div>
-    </div>
+      </div>
+    </aside>
+
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents">
+  <ul>
+    <li><a href="#笔记地图">笔记地图</a></li>
+    <li><a href="#1-背景复用-glm-52提升来自后训练-scaling">§1 背景：复用 GLM-5.2，提升来自后训练 scaling</a></li>
+    <li><a href="#2-grpo-三大致命短板sao-要解决的问题">§2 GRPO 三大致命短板（SAO 要解决的问题）</a></li>
+    <li><a href="#3-sao长程-agent-rl-核心算法">§3 SAO：长程 Agent RL 核心算法</a>
+      <ul>
+        <li><a href="#一句话核心">一句话核心</a></li>
+        <li><a href="#sao-vs-grpo单次展开对比">SAO vs GRPO：单次展开对比</a></li>
+      </ul>
+    </li>
+    <li><a href="#4-sao-四大核心模块">§4 SAO 四大核心模块</a>
+      <ul>
+        <li><a href="#41-摒弃分组采样单轨迹即时更新">4.1 摒弃分组采样，单轨迹即时更新</a></li>
+        <li><a href="#42-dis双向-token-level-重要性采样">4.2 DIS：双向 Token-Level 重要性采样</a></li>
+        <li><a href="#43-面向单轨迹的价值模型优化">4.3 面向单轨迹的价值模型优化</a></li>
+        <li><a href="#44-skip-observation-gae">4.4 Skip-Observation GAE</a></li>
+      </ul>
+    </li>
+    <li><a href="#5-slime长程-rl-大规模训练框架">§5 Slime：长程 RL 大规模训练框架</a>
+      <ul>
+        <li><a href="#glm-53-阶段两大工程升级">GLM-5.3 阶段两大工程升级</a></li>
+      </ul>
+    </li>
+    <li><a href="#6-仿真环境扩展">§6 仿真环境扩展</a></li>
+    <li><a href="#7-分层-rl-训练策略">§7 分层 RL 训练策略</a></li>
+    <li><a href="#实测结果速览">实测结果速览</a></li>
+    <li><a href="#我的批注">我的批注</a></li>
+    <li><a href="#行动项">行动项</a></li>
+    <li><a href="#参考">参考</a></li>
+  </ul>
+</nav>
+        </div>
+      </div>
+    </div></div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script><script type="module">
-import { initMermaidPage } from '\/ts\/mermaid.js';
-initMermaidPage({"darkTheme":"dark","darkThemeVariables":{},"htmlLabels":true,"lightTheme":"default","lightThemeVariables":{},"look":"classic","securityLevel":"strict","transparentBackground":false});
+  </main>
+
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
+</footer>
+
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
+
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
+
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
+
+
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script><script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+
+  function getMermaidConfig() {
+    const dark = document.documentElement.dataset.scheme === 'dark';
+    return {
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      fontFamily: 'Inter, "Noto Sans SC", -apple-system, sans-serif',
+      themeVariables: dark ? {
+        background: '#1B1917',
+        primaryColor: '#27231F',
+        primaryTextColor: '#EDE7DD',
+        primaryBorderColor: '#E27250',
+        lineColor: '#9E9488',
+        secondaryColor: '#22282B',
+        tertiaryColor: '#23201D',
+        edgeLabelBackground: '#1B1917'
+      } : {
+        background: '#FFFFFF',
+        primaryColor: '#FAF3E8',
+        primaryTextColor: '#181615',
+        primaryBorderColor: '#C04E2D',
+        lineColor: '#6B635B',
+        secondaryColor: '#E7F0F3',
+        tertiaryColor: '#F3ECE0',
+        edgeLabelBackground: '#FAF6EE'
+      }
+    };
+  }
+
+  async function renderAllMermaid() {
+    const blocks = document.querySelectorAll('pre.mermaid, div.mermaid');
+    if (!blocks.length) return;
+    mermaid.initialize(getMermaidConfig());
+    let idx = 0;
+    for (const el of blocks) {
+      if (!el.dataset.mermaidSrc) {
+        el.dataset.mermaidSrc = (el.textContent || '').trim();
+      }
+      const src = el.dataset.mermaidSrc;
+      if (!src) continue;
+      try {
+        const id = 'mg-mermaid-' + (++idx) + '-' + Date.now();
+        const { svg } = await mermaid.render(id, src);
+        const wrapper = el.tagName === 'PRE' ? document.createElement('div') : el;
+        wrapper.className = 'mermaid mg-mermaid-diagram';
+        wrapper.dataset.mermaidSrc = src;
+        wrapper.innerHTML = svg;
+        if (wrapper !== el) el.replaceWith(wrapper);
+      } catch (err) {
+        console.warn('Mermaid render failed:', err);
+      }
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderAllMermaid);
+  } else {
+    renderAllMermaid();
+  }
+  window.addEventListener('mg:scheme-change', renderAllMermaid);
 </script>
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
-
-
-    </body>
+</body>
 </html>

@@ -1,246 +1,110 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content="OPD (On-Policy Distillation) [!info] TL;DR 核心思想：On-Policy Distillation 把 on-policy RL 的状态对齐和 KD 的密集 token 级监督结合起来。学生用自己的策略采样 rollout，对每个学生访问到的状态，让 teacher 给出 next-token 分布，学生去匹配这个分布。\n">
-<title>OPD (On-Policy Distillation)</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="学生自采样轨迹上，用 teacher 的 per-token logprobs 做密集监督 —— 兼具 on-policy 状态对齐 &#43; KD 密集信号">
+  <title>OPD (On-Policy Distillation) · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/opd/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="OPD (On-Policy Distillation)">
+  <meta property="og:description" content="学生自采样轨迹上，用 teacher 的 per-token logprobs 做密集监督 —— 兼具 on-policy 状态对齐 &#43; KD 密集信号">
+  <meta property="og:url" content="https://blog.vllbc.top/opd/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="OPD (On-Policy Distillation)">
+  <meta name="twitter:description" content="学生自采样轨迹上，用 teacher 的 per-token logprobs 做密集监督 —— 兼具 on-policy 状态对齐 &#43; KD 密集信号">
 
-<link rel="canonical" href="https://blog.vllbc.top/opd/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="OPD (On-Policy Distillation)">
-<meta property='og:description' content="OPD (On-Policy Distillation) [!info] TL;DR 核心思想：On-Policy Distillation 把 on-policy RL 的状态对齐和 KD 的密集 token 级监督结合起来。学生用自己的策略采样 rollout，对每个学生访问到的状态，让 teacher 给出 next-token 分布，学生去匹配这个分布。\n">
-<meta property='og:url' content='https://blog.vllbc.top/opd/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='LLM' /><meta property='article:tag' content='RLHF' /><meta property='article:tag' content='verl' /><meta property='article:tag' content='distillation' /><meta property='article:tag' content='reading-note' /><meta property='article:published_time' content='2026-07-31T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-07-31T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="OPD (On-Policy Distillation)">
-<meta name="twitter:description" content="OPD (On-Policy Distillation) [!info] TL;DR 核心思想：On-Policy Distillation 把 on-policy RL 的状态对齐和 KD 的密集 token 级监督结合起来。学生用自己的策略采样 rollout，对每个学生访问到的状态，让 teacher 给出 next-token 分布，学生去匹配这个分布。\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/rlhf/" style="background-color: hsl(317, 60%, 84%); color: hsl(317, 60%, 15%);">
-                RLHF
-            </a>
-        
-            
-            
-            
-            <a href="/categories/llm/" style="background-color: hsl(184, 60%, 84%); color: hsl(184, 60%, 15%);">
-                LLM
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/opd/">OPD (On-Policy Distillation)</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2026-07-31T00:00:00Z'>2026-07-31</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 8 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <h1 id="opd-on-policy-distillation">OPD (On-Policy Distillation)</h1>
-<blockquote>
-<p>[!info] TL;DR <strong>核心思想</strong>：On-Policy Distillation 把
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--accent"></i>后训练与预训练
+        </span><span class="mg-sep">·</span>
+          <time datetime="2026-07-31">2026.07.31</time><span class="mg-sep">·</span>
+          <a class="mg-meta-link" href="https://verl.readthedocs.io/en/latest/algo/opd.html" target="_blank" rel="noopener">原文 ↗</a></div><h1 class="mg-article-head__title" id="mg-article-title">OPD (On-Policy Distillation)</h1><details class="mg-key-idea">
+        <summary>核心提要</summary>
+        <div class="mg-key-idea__body">学生自采样轨迹上，用 teacher 的 per-token logprobs 做密集监督 —— 兼具 on-policy 状态对齐 &#43; KD 密集信号</div>
+      </details></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <h1 id="opd-on-policy-distillation">OPD (On-Policy Distillation)</h1>
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+TL;DR
+</div><div class="mg-callout__body">
+<p><strong>核心思想</strong>：On-Policy Distillation 把
 <strong>on-policy RL 的状态对齐</strong>和 <strong>KD 的密集 token
 级监督</strong>结合起来。学生用自己的策略采样
 rollout，对每个学生访问到的状态，让 teacher 给出 next-token
@@ -250,7 +114,7 @@ rollout，对每个学生访问到的状态，让 teacher 给出 next-token
 <p><strong>为什么重要</strong>：把”是否能用大 teacher”这件事从纯离线
 SFT/KD 拉到了和 RL 同等地位，是 DeepSeek-V4 / Nemotron-Cascade 2 等 2026
 年模型的标配。</p>
-</blockquote>
+</div></aside>
 <h2 id="笔记地图">笔记地图</h2>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />§1 背景：为什么需要
@@ -299,12 +163,14 @@ PG</label></li>
 <p><strong>RLVR 的代价</strong>：reward 通常是 0/1 二元的、在
 <code>&lt;/answer&gt;</code> 处一次性给出。一个 rollout 中所有 token
 的梯度都收到同一个 advantage，对长 CoT 任务信息密度太低。</p>
-<blockquote>
-<p>[!note] 核心 idea <strong>用 student 自己采样得到的 state（保证
-on-policy）做 teacher 的 KD</strong>，等价于把 RL 的 actor-critic
-换成”teacher 监督器”。这样既保留 on-policy 的状态分布一致性，又拿到
-token 级密集信号。</p>
-</blockquote>
+<aside class="mg-callout mg-callout--note"><div class="mg-callout__head">
+核心 idea
+</div><div class="mg-callout__body">
+<p><strong>用 student 自己采样得到的 state（保证 on-policy）做 teacher
+的 KD</strong>，等价于把 RL 的 actor-critic 换成”teacher
+监督器”。这样既保留 on-policy 的状态分布一致性，又拿到 token
+级密集信号。</p>
+</div></aside>
 <hr />
 <h2 id="opd-总损失公式">§2 OPD 总损失公式</h2>
 <p>学生用自己策略采样 <span class="math inline">\(y \sim
@@ -336,7 +202,7 @@ reward 跑 policy gradient（PG）？</li>
 </ol>
 <hr />
 <h2 id="两种变体gkd-vs-pg">§3 两种变体：GKD vs PG</h2>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -392,7 +258,7 @@ reward 跑 policy gradient（PG）？</li>
 <td>反传只过采样 token，浪费 distributional 信息</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h3 id="forward-kl-gkd-的精确形式">Forward KL (GKD) 的精确形式</h3>
 <p><span class="math display">\[
 D_t = \sum_{v \in V} \nu(v \mid s_t)\, \log\frac{\nu(v \mid
@@ -414,21 +280,28 @@ r_t = \mathrm{sg}\!\left(\log \nu(y_t \mid s_t) - \log \pi_\theta(y_t
 求导时让 <span class="math inline">\(\log \nu\)</span> 项消失（teacher
 不依赖 <span class="math inline">\(\theta\)</span>），结果 loss 跟
 teacher 无关。</p>
-<blockquote>
-<p>[!warning] 别踩这两个坑 1. <code>use_policy_gradient=True</code> +
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+别踩这两个坑
+</div><div class="mg-callout__body">
+<ol type="1">
+<li><code>use_policy_gradient=True</code> +
 <code>loss_mode="forward_kl_topk"</code>：verl 会发 warning。top-k
 损失里 teacher 偏好的 token 多半不是被采样那个，policy gradient 只动
 <span class="math inline">\(\log\pi_\theta(y_t)\)</span>，top-k
-信号基本被丢光。 2. <code>use_policy_gradient=False</code> +
+信号基本被丢光。</li>
+<li><code>use_policy_gradient=False</code> +
 <code>loss_mode="k1"</code>：直接 ValueError。k1 没有通向 teacher
-logprob 的梯度，反传没意义。</p>
-</blockquote>
+logprob 的梯度，反传没意义。</li>
+</ol>
+</div></aside>
 <hr />
 <h2 id="多教师-opd-mopd">§4 多教师 OPD (MOPD)</h2>
-<blockquote>
-<p>[!example]+ MOPD 何时用（点击展开） 当学生要跨多个领域（math / code /
-instruction following）综合能力时，每个领域训一个 domain-specific
-teacher，路由键选 <code>data_source</code>：</p>
+<details class="mg-callout mg-callout--example" open><summary class="mg-callout__head">
+MOPD 何时用（点击展开）
+</summary><div class="mg-callout__body">
+<p>当学生要跨多个领域（math / code / instruction
+following）综合能力时，每个领域训一个 domain-specific teacher，路由键选
+<code>data_source</code>：</p>
 <div class="sourceCode" id="cb2"><pre
 class="sourceCode yaml"><code class="sourceCode yaml"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="fu">distillation</span><span class="kw">:</span></span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="at">  </span><span class="fu">n_gpus_per_node</span><span class="kw">:</span><span class="at"> </span><span class="dv">8</span></span>
@@ -453,7 +326,7 @@ replica 的 bundle 不能跨 node 边界（例：5-GPU replica 在 8-GPU node
 <p><strong>路由坑</strong>：训练数据要
 <code>shuffle: true</code>。否则拼接的 dataset 会让一个 epoch 内只激活单
 teacher 一段。</p>
-</blockquote>
+</div></details>
 <hr />
 <h2 id="配方速查">§5 配方速查</h2>
 <p>四种开箱即用配置，按需取用：</p>
@@ -526,7 +399,7 @@ distillation loss。</p>
 <hr />
 <h2 id="配置参数">§6 配置参数</h2>
 <p>verl 把蒸馏配置切成 3 个命名空间：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -561,9 +434,9 @@ distillation loss。</p>
 <code>clip_ratio_*</code></td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h3 id="loss_mode-速查">loss_mode 速查</h3>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 25%" />
@@ -599,16 +472,18 @@ distillation loss。</p>
 <td>必须 <code>true</code>（直接反传无意义）</td>
 </tr>
 </tbody>
-</table></div>
-<blockquote>
-<p>[!warning] <code>teacher_model</code> 这个名字的坑 单 teacher
-时命名约定叫 <code>teacher_model</code>。但<strong>多 teacher
-时这个键会被静默丢弃</strong>——若同时存在 <code>teacher_model</code> 和
-<code>teacher_model2</code>，只有 <code>teacher_model2</code> 生效。</p>
+</table>
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+<code>teacher_model</code> 这个名字的坑
+</div><div class="mg-callout__body">
+<p>单 teacher 时命名约定叫 <code>teacher_model</code>。但<strong>多
+teacher 时这个键会被静默丢弃</strong>——若同时存在
+<code>teacher_model</code> 和 <code>teacher_model2</code>，只有
+<code>teacher_model2</code> 生效。</p>
 <p>多 teacher
 必须改名：<code>teacher_model1</code>、<code>teacher_model2</code>，或干脆不保留
 <code>teacher_model</code> 键。</p>
-</blockquote>
+</div></aside>
 <h3 id="temperature-强制-1.0">temperature 强制 1.0</h3>
 <p>teacher logprob 计算时 <code>temperature</code> 永远强制
 <code>1.0</code>（无论你配多少）。<code>prompt_logprobs</code> 是一次
@@ -657,7 +532,7 @@ gather。所以 verl 只能实现 <em>teacher-top-k forward KL</em>，无法做
 <h2 id="指标-debug-源码">§8 指标 / Debug / 源码</h2>
 <h3
 id="核心指标actordistillation">核心指标（<code>actor/distillation/*</code>）</h3>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 50%" />
 <col style="width: 50%" />
@@ -696,13 +571,13 @@ id="核心指标actordistillation">核心指标（<code>actor/distillation/*</co
 \mathrm{TopK}_\pi\| / k\)</span>；接近 1 = 两边 top-k 集合高度一致</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h3 id="debug-技巧">Debug 技巧</h3>
 <p>把 student 设成与 teacher 相同的模型，<strong>loss 应近似为
 0</strong>（不是精确 0，因为 train engine 和 inference engine
 有数值差）。这是验证蒸馏链路是否接通的快速 sanity check。</p>
 <h3 id="关键文件">关键文件</h3>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 50%" />
 <col style="width: 50%" />
@@ -742,7 +617,7 @@ id="核心指标actordistillation">核心指标（<code>actor/distillation/*</co
 <code>run_qwen3_8b_mopd_fsdp.sh</code></td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <hr />
 <h2 id="我的批注">我的批注</h2>
 <ul>
@@ -785,192 +660,150 @@ mass normalization</label></li>
 的差异</label></li>
 </ul>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/llm/">LLM</a>
-        
-            <a href="/tags/rlhf/">RLHF</a>
-        
-            <a href="/tags/verl/">Verl</a>
-        
-            <a href="/tags/distillation/">Distillation</a>
-        
-            <a href="/tags/reading-note/">Reading-Note</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/qwen/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">Qwen2.5-3.7 系列最全总结</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/llm/">#LLM</a><a href="/tags/rlhf/">#RLHF</a><a href="/tags/verl/">#verl</a><a href="/tags/distillation/">#distillation</a><a href="/tags/reading-note/">#reading-note</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/sftrl-%E4%B8%8E-opd%E5%88%86%E5%B8%83%E8%A7%86%E8%A7%92/">SFT、RL 与 OPD：从分布视角理解后训练</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/%E9%9D%A2%E7%BB%8F_2026/">LLM 算法岗面试手册 2026</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#笔记地图">笔记地图</a></li><li class="mg-toc-lvl-2"><a href="#背景kd-vs-rlvr-vs-opd">§1 背景：KD vs RLVR vs OPD</a></li><li class="mg-toc-lvl-2"><a href="#opd-总损失公式">§2 OPD 总损失公式</a></li><li class="mg-toc-lvl-2"><a href="#两种变体gkd-vs-pg">§3 两种变体：GKD vs PG</a></li><li class="mg-toc-lvl-3"><a href="#forward-kl-gkd-的精确形式">Forward KL (GKD) 的精确形式</a></li><li class="mg-toc-lvl-3"><a href="#reverse-kl-的-k1-估计-pg">Reverse KL 的 k1 估计 (PG)</a></li><li class="mg-toc-lvl-2"><a href="#多教师-opd-mopd">§4 多教师 OPD (MOPD)</a></li><li class="mg-toc-lvl-2"><a href="#配方速查">§5 配方速查</a></li><li class="mg-toc-lvl-2"><a href="#配置参数">§6 配置参数</a></li><li class="mg-toc-lvl-3"><a href="#loss_mode-速查">loss_mode 速查</a></li><li class="mg-toc-lvl-3"><a href="#temperature-强制-1.0">temperature 强制 1.0</a></li><li class="mg-toc-lvl-2"><a href="#架构teacher-logprob-与-student-更新">§7 架构：teacher logprob 与
+student 更新</a></li><li class="mg-toc-lvl-2"><a href="#指标-debug-源码">§8 指标 / Debug / 源码</a></li><li class="mg-toc-lvl-3"><a href="#核心指标actordistillation">核心指标（actor/distillation/*）</a></li><li class="mg-toc-lvl-3"><a href="#debug-技巧">Debug 技巧</a></li><li class="mg-toc-lvl-3"><a href="#关键文件">关键文件</a></li><li class="mg-toc-lvl-2"><a href="#我的批注">我的批注</a></li><li class="mg-toc-lvl-2"><a href="#行动项">行动项</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/cispo/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">CISPO</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/sapo/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">SAPO</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#笔记地图">笔记地图</a></li><li class="mg-toc-lvl-2"><a href="#背景kd-vs-rlvr-vs-opd">§1 背景：KD vs RLVR vs OPD</a></li><li class="mg-toc-lvl-2"><a href="#opd-总损失公式">§2 OPD 总损失公式</a></li><li class="mg-toc-lvl-2"><a href="#两种变体gkd-vs-pg">§3 两种变体：GKD vs PG</a></li><li class="mg-toc-lvl-3"><a href="#forward-kl-gkd-的精确形式">Forward KL (GKD) 的精确形式</a></li><li class="mg-toc-lvl-3"><a href="#reverse-kl-的-k1-估计-pg">Reverse KL 的 k1 估计 (PG)</a></li><li class="mg-toc-lvl-2"><a href="#多教师-opd-mopd">§4 多教师 OPD (MOPD)</a></li><li class="mg-toc-lvl-2"><a href="#配方速查">§5 配方速查</a></li><li class="mg-toc-lvl-2"><a href="#配置参数">§6 配置参数</a></li><li class="mg-toc-lvl-3"><a href="#loss_mode-速查">loss_mode 速查</a></li><li class="mg-toc-lvl-3"><a href="#temperature-强制-1.0">temperature 强制 1.0</a></li><li class="mg-toc-lvl-2"><a href="#架构teacher-logprob-与-student-更新">§7 架构：teacher logprob 与
+student 更新</a></li><li class="mg-toc-lvl-2"><a href="#指标-debug-源码">§8 指标 / Debug / 源码</a></li><li class="mg-toc-lvl-3"><a href="#核心指标actordistillation">核心指标（actor/distillation/*）</a></li><li class="mg-toc-lvl-3"><a href="#debug-技巧">Debug 技巧</a></li><li class="mg-toc-lvl-3"><a href="#关键文件">关键文件</a></li><li class="mg-toc-lvl-2"><a href="#我的批注">我的批注</a></li><li class="mg-toc-lvl-2"><a href="#行动项">行动项</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/reinforece/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">REINFORECE&#43;&#43;</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/rloo/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">RLOO</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
+
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script><script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
 
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
+  function getMermaidConfig() {
+    const dark = document.documentElement.dataset.scheme === 'dark';
+    return {
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      fontFamily: 'Inter, "Noto Sans SC", -apple-system, sans-serif',
+      themeVariables: dark ? {
+        background: '#1B1917',
+        primaryColor: '#27231F',
+        primaryTextColor: '#EDE7DD',
+        primaryBorderColor: '#E27250',
+        lineColor: '#9E9488',
+        secondaryColor: '#22282B',
+        tertiaryColor: '#23201D',
+        edgeLabelBackground: '#1B1917'
+      } : {
+        background: '#FFFFFF',
+        primaryColor: '#FAF3E8',
+        primaryTextColor: '#181615',
+        primaryBorderColor: '#C04E2D',
+        lineColor: '#6B635B',
+        secondaryColor: '#E7F0F3',
+        tertiaryColor: '#F3ECE0',
+        edgeLabelBackground: '#FAF6EE'
+      }
+    };
+  }
 
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
+  async function renderAllMermaid() {
+    const blocks = document.querySelectorAll('pre.mermaid, div.mermaid');
+    if (!blocks.length) return;
+    mermaid.initialize(getMermaidConfig());
+    let idx = 0;
+    for (const el of blocks) {
+      if (!el.dataset.mermaidSrc) {
+        el.dataset.mermaidSrc = (el.textContent || '').trim();
+      }
+      const src = el.dataset.mermaidSrc;
+      if (!src) continue;
+      try {
+        const id = 'mg-mermaid-' + (++idx) + '-' + Date.now();
+        const { svg } = await mermaid.render(id, src);
+        const wrapper = el.tagName === 'PRE' ? document.createElement('div') : el;
+        wrapper.className = 'mermaid mg-mermaid-diagram';
+        wrapper.dataset.mermaidSrc = src;
+        wrapper.innerHTML = svg;
+        if (wrapper !== el) el.replaceWith(wrapper);
+      } catch (err) {
+        console.warn('Mermaid render failed:', err);
+      }
     }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderAllMermaid);
+  } else {
+    renderAllMermaid();
+  }
+  window.addEventListener('mg:scheme-change', renderAllMermaid);
 </script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
-
-
-    </body>
+</body>
 </html>

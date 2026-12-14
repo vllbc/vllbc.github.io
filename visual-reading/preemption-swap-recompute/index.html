@@ -1,0 +1,378 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 327680 | §8.2 | 2*80*8*128*2 |
+| 2.5 | §8.2 | 327680*8192/1024/1024/1024 |
+| 295 | §1.1 | 989/3.35 |
+| 5 | §8.2 | 2.5*2 |
+| 0.17 | §3.4 | 5*1024**3/(32*1000**3) |
+| 0.21 | §3.4 | 5*1024**3/(25*1000**3) |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-11">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>抢占机制 · Swapping 与 Recomputation 的分流</title>
+<meta name="description" content="vLLM 抢占机制精读：显存打满时 V0 如何按并行序列数分流 Swap 与 Recomputation，V1 为什么统一改用重算，以及带宽与算力剪刀差背后的硬件经济账。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-c1{fill:var(--c1-soft);stroke:var(--c1);stroke-width:1.1}
+.flow .svg-box-c2{fill:var(--c2-soft);stroke:var(--c2);stroke-width:1.1}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11.5px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:10px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.3;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.state-badge{display:inline-block;font-family:"JetBrains Mono",monospace;font-size:11px;font-weight:600;padding:3px 10px;border-radius:20px;border:1px solid var(--border-strong);color:var(--text);background:var(--bg-surface);margin-right:8px}
+.state-badge.running{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.state-badge.swapped{border-color:var(--c2);color:var(--c2);background:var(--c2-soft)}
+.state-badge.waiting{border-color:var(--c1);color:var(--c1);background:var(--c1-soft)}
+.state-badge.prefill{border-color:var(--c3);color:var(--c3);background:var(--c3-soft)}
+.state-line{font-size:12.5px;line-height:1.9;margin:10px 0}
+.infer{display:inline-block;font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;line-height:1.4;padding:0 5px;margin:0 2px;border:1px solid var(--c2);border-radius:4px;color:var(--c2);background:var(--c2-soft);white-space:nowrap;vertical-align:1px}
+.queue-line{font-family:"JetBrains Mono",monospace;font-size:11.5px;color:var(--text-soft);background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin:10px 0;overflow-wrap:anywhere}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .flow .svg-small{font-size:10.5px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">抢占：Swap vs Recomputation</div>
+    <nav>
+      <a href="#problem">问题</a>
+      <a href="#prior">分流规则</a>
+      <a href="#method">V1 的答案</a>
+      <a href="#machine">状态机</a>
+      <a href="#arch">决策图</a>
+      <a href="#results">成本账</a>
+      <a href="#limits">边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>LLM 推理 · vLLM · 显存管理</span>
+  <h1>抢占机制：把 KV 换出去，还是扔掉重算？</h1>
+  <p class="hero-sub">
+    显存打满时，调度器必须从 running 队尾抢走一个请求。V0 按并行序列数分流：多序列的组换出到 CPU（Swap），单序列直接释放并重算（Recomputation）。
+    V1 把两条路并成一条，统一重算。理由不是“重算更省显存”，而是 PCIe 带宽与 GPU 算力的剪刀差。
+  </p>
+  <div class="meta">
+    <span>vLLM 调度器 · 2023–2025</span>
+    <a href="https://docs.vllm.ai/en/latest/design/prefix_caching/" target="_blank" rel="noopener">APC 设计文档 ↗</a>
+    <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM 仓库 ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    抢占的触发点很明确：<code>can_append_slot</code> 判定空闲块不足以给 running 里某条序列追加 Decode 槽位。调度器从 running <strong>队尾</strong>弹出最晚到达的组（LIFO 保护早到请求），加入 <code>preempted</code> 列表。
+  </p>
+  <p>
+    V0 的组内多条子序列遵循“集体行动”，但抢占后<strong>不强制换出</strong>：<code>get_max_num_running_seqs() &gt; 1</code> 时走 Swap，把整组物理块换到 CPU；等于 1 时走 Recomputation，释放全部块、把已生成 Token 合并进 Prompt、插回 waiting 队首。
+  </p>
+  <p>
+    V1 取消了 <code>swapped</code> 队列，显存不足统一走 Recomputation。核心判断是一笔硬件经济账：现代 GPU 的算力增长远快于 PCIe 带宽，把数 GB KV 往返换出换回，往往比 GPU 并行重跑一次 Prefill 更慢，还会阻塞显存总线拖慢其他请求。
+  </p>
+  <p>
+    重算不是无脑回滚：Chunked Prefill 让它能平滑穿插在 Decode 间隙，APC 让已缓存的前缀块免于重算，两级协同把实际重算量压下来。代价是抢占后的请求会短暂“消失”在 waiting 队列里，TTFT 变长。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§8.2">2.5<small>GiB</small></div>
+      <div class="k">Llama-3 70B / 8192 Token 单请求 KV Cache：Swap 要搬运的就是这个量级（GiB，原文记作 2.5 GB）</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§1.1">295<small>FLOPs/Byte</small></div>
+      <div class="k">H100 Roofline 拐点；Recomputation 本质是 compute-bound 的 Prefill</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§5.2.4">=1<small>条</small></div>
+      <div class="k">V0 走 Recomputation 的默认阈值；大于 1 条并行序列时默认走 Swap</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>显存打满时，必须有人让位</h2></div>
+  <p class="sec-sub">读完这节你应该知道：抢占由什么触发，以及为什么被抢的总是队尾请求。</p>
+  <p>
+    每个 Decode 步，running 里的每条序列都要追加 1 个 Token 的 KV 槽位。设某个序列组有 <em>n</em> 条未完成序列，当前末块未满且无共享冲突时可能只需 0 块；一旦末块写满或因共享触发 Copy-on-Write 分叉，最坏每条要新申请 1 块。所以准入检查是“空闲块数 ≥ n”。
+  </p>
+  <p>
+    当这个条件不满足，调度器触发 <code>preempt</code>：从 running 队尾弹出最晚到达的组。LIFO 的选择保护了早到请求，也符合 FCFS 的公平性直觉——新来的先让位。
+  </p>
+  <p>
+    但“让位”有两种含义：把 KV 数据<strong>搬走</strong>（Swap），或者把数据<strong>扔掉</strong>、之后重新算（Recomputation）。两条路的成本结构完全不同。
+  </p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>两条路：搬走数据，或扔掉重算</h2></div>
+  <p class="sec-sub">读完这节你应该知道：Swap 与 Recomputation 各自搬运/丢弃什么，状态怎么变。</p>
+  <div class="card">
+    <div class="card-head"><span class="pill p2">Swap</span><h4>换出到 CPU</h4></div>
+    <div class="sub">
+      把该组全部 GPU 物理块换到 CPU 固定内存，序列状态置为 <code>SWAPPED</code>，进入 <code>swapped</code> 队列。
+      显存恢复后，只有本轮没有发生新抢占、且 swapped 非空时，才会把最早换出的请求换回 GPU。
+      数据不丢，代价是两次 PCIe 传输（换出 + 换入）。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p1">Recomputation</span><h4>释放并重算</h4></div>
+    <div class="sub">
+      直接释放其全部 GPU 物理块，把已生成的 Token 合并进 Prompt，插回 <code>waiting</code> 队列的<strong>最前端</strong>（<code>appendleft</code>），待显存富余后从 Prefill 重新计算。
+      数据不搬，代价是重新跑一遍前缀的 Prefill。
+    </div>
+  </div>
+  <p>
+    注意 V0 的默认分流逻辑：<strong>并行运行最大序列数 &gt; 1</strong>（Parallel Sampling、Beam Search）时走 Swap——多条分支的算力成本高，直接释放太可惜；
+    <strong>等于 1</strong>（绝大多数单输出聊天请求）时走 Recomputation。
+    这是 §5.2.4 的默认判断；§3.4 的适用场景表还列了「块尺寸很大时」也可能走 Swap，本页不展开这一条件。
+  </p>
+</section>
+
+<section class="block" id="method">
+  <div class="sec-head"><span class="sec-num">03</span><h2>V1 的答案：只留一条路，把 swapped 队列整个删掉</h2></div>
+  <p class="sec-sub">读完这节你应该知道：V1 为什么敢把 Swap 从核心路径里移除。</p>
+  <p>V1 的调度器只保留 <code>waiting</code> / <code>running</code> 两个队列，显存不足统一走 Recomputation。文档给出的理由有三层：</p>
+  <ul>
+    <li><strong>带宽 vs 算力剪刀差。</strong>现代 GPU（如 H100）算力增长远快于 PCIe 带宽增长，把数 GB KV 块经 PCIe 往返换出换回，往往比 GPU 并行跑一次 Prefill 更慢，且会阻塞显存总线拖慢其他请求。</li>
+    <li><strong>生态协同红利。</strong>重算本质是 compute-bound 的批量 Prefill，配合 Chunked Prefill 可平滑穿插在 Decode 间隙；再叠加 APC 命中已缓存的前缀块，实际重算量大幅缩水。</li>
+    <li><strong>系统复杂度。</strong>省去 CPU 固定内存预留、双分配器同步与三队列状态机，核心路径变简单，Python 调度开销随之下降。</li>
+  </ul>
+  <p>
+    换句话说，Swap 在“KV 小、PCIe 快、序列多”的年代是合理选择；到了“KV 大、算力快、PCIe 相对慢”的年代，重算反而成了更便宜的那条路。
+  </p>
+</section>
+
+<section class="block" id="machine">
+  <div class="sec-head"><span class="sec-num">04</span><h2>状态机演示：同一个抢占，两条不同的恢复路径</h2></div>
+  <p class="sec-sub">读完这节你应该能说出两种策略下序列会经过哪些状态、被放进哪个队列。</p>
+  <div class="sim">
+    <div class="sim-top">
+      <div class="rule-btn active" data-policy="v0swap">V0 · 多序列 → Swap</div>
+      <div class="rule-btn" data-policy="v0recomp">V0 · 单序列 → Recompute</div>
+      <div class="rule-btn" data-policy="v1">V1 · 统一 Recompute</div>
+    </div>
+    <div class="state-line" id="stateLine"></div>
+    <div class="queue-line mono" id="queueLine"></div>
+    <div class="actions">
+      <button class="act primary" id="advanceBtn">推进</button>
+      <button class="act ghost" id="resetBtn">重置</button>
+    </div>
+    <p class="sim-note">
+      按 §5.2.4 与 §5.3 的文字描述模拟状态流转；V1 的「插回队首」沿用 V0 的 <code>appendleft</code> 语义，§5.3 未明说，属推断。未覆盖真实引擎中的块表重映射、CoW 与多请求并发抢占——这是<strong>简化模拟</strong>。
+    </p>
+    <details class="handcalc">
+      <summary>两种策略的状态序列</summary>
+      <div class="details-body">
+        <p><strong>Swap：</strong>RUNNING →（can_append_slot 失败，preempt 队尾）→ SWAPPED（进 swapped 队列）→（本轮无新抢占且显存恢复，换回）→ RUNNING。共 2 次 PCIe 传输。</p>
+        <p><strong>Recomputation：</strong>RUNNING →（preempt 队尾）→ 释放物理块 → 已生成 Token 合并进 Prompt → WAITING（插回队首）→（显存富余）→ PREFILL 重算 → RUNNING。共 1 次 Prefill 重跑。</p>
+        <p>V1 下所有策略都走第二条路，不再存在 <code>SWAPPED</code> 状态与 <code>swapped</code> 队列；插回 waiting 队首的位置沿用 V0 语义<span class="infer">推断</span>（§5.3 未明说）。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="block" id="arch">
+  <div class="sec-head"><span class="sec-num">05</span><h2>决策图：默认分流只看一个判断</h2></div>
+  <p class="sec-sub">读完这节你应该能在图上指出 V0 的默认分叉与 V1 移除它的位置。</p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 420" width="100%" role="img" aria-label="V0 与 V1 抢占分流决策图">
+      <rect class="svg-panel" x="10" y="10" width="880" height="400" rx="12"/>
+      <text class="svg-title" x="230" y="38" text-anchor="middle">V0：按并行序列数分流</text>
+      <text class="svg-title" x="670" y="38" text-anchor="middle">V1：统一 Recomputation</text>
+
+      <rect class="svg-box" x="60" y="60" width="340" height="54" rx="8"/>
+      <text class="svg-label" x="230" y="83" text-anchor="middle">can_append_slot 失败</text>
+      <text class="svg-small" x="230" y="100" text-anchor="middle">空闲块 &lt; 组内未完成子序列数</text>
+
+      <path class="svg-arrow" d="M230 114 L230 140"/>
+      <path class="svg-arrow-head" d="M230 146 L225 137 L235 137 Z"/>
+
+      <rect class="svg-box" x="60" y="150" width="340" height="52" rx="8"/>
+      <text class="svg-label" x="230" y="172" text-anchor="middle">preempt：从 running 队尾弹出</text>
+      <text class="svg-small" x="230" y="189" text-anchor="middle">LIFO 保护早到请求</text>
+
+      <path class="svg-arrow" d="M230 202 L230 228"/>
+      <path class="svg-arrow-head" d="M230 234 L225 225 L235 225 Z"/>
+
+      <rect class="svg-box-c2" x="60" y="238" width="340" height="52" rx="8"/>
+      <text class="svg-label" x="230" y="260" text-anchor="middle">get_max_num_running_seqs() &gt; 1 ?</text>
+      <text class="svg-small" x="230" y="277" text-anchor="middle">默认判断分叉（§5.2.4）</text>
+
+      <path class="svg-arrow" d="M110 290 L110 320"/>
+      <path class="svg-arrow-head" d="M110 326 L105 317 L115 317 Z"/>
+      <path class="svg-arrow" d="M340 290 L340 320"/>
+      <path class="svg-arrow-head" d="M340 326 L335 317 L345 317 Z"/>
+      <text class="svg-small" x="128" y="308" text-anchor="middle">&gt; 1</text>
+      <text class="svg-small" x="322" y="308" text-anchor="middle">= 1</text>
+
+      <rect class="svg-box-c2" x="30" y="330" width="180" height="58" rx="8"/>
+      <text class="svg-label" x="120" y="353" text-anchor="middle">Swap 到 CPU</text>
+      <text class="svg-small" x="120" y="371" text-anchor="middle">swapped 队列 · 2 次传输</text>
+
+      <rect class="svg-box-accent" x="240" y="330" width="180" height="58" rx="8"/>
+      <text class="svg-label" x="330" y="353" text-anchor="middle">Recomputation</text>
+      <text class="svg-small" x="330" y="371" text-anchor="middle">waiting 队首 · 重跑 Prefill</text>
+
+      <path class="svg-arrow" d="M670 114 L670 174" stroke-dasharray="4 3"/>
+      <path class="svg-arrow-head" d="M670 180 L665 171 L675 171 Z"/>
+
+      <rect class="svg-box" x="500" y="60" width="340" height="54" rx="8"/>
+      <text class="svg-label" x="670" y="83" text-anchor="middle">can_append_slot 失败</text>
+      <text class="svg-small" x="670" y="100" text-anchor="middle">同样的触发条件</text>
+
+      <rect class="svg-box" x="500" y="180" width="340" height="52" rx="8"/>
+      <text class="svg-label" x="670" y="202" text-anchor="middle">preempt：从 running 队尾弹出</text>
+      <text class="svg-small" x="670" y="219" text-anchor="middle">无分叉判断</text>
+
+      <path class="svg-arrow" d="M670 232 L670 262"/>
+      <path class="svg-arrow-head" d="M670 268 L665 259 L675 259 Z"/>
+
+      <rect class="svg-box-accent" x="500" y="272" width="340" height="58" rx="8"/>
+      <text class="svg-label" x="670" y="295" text-anchor="middle">统一 Recomputation</text>
+      <text class="svg-small" x="670" y="313" text-anchor="middle">释放块 → 合并 Token → waiting 队首</text>
+
+      <path class="svg-arrow" d="M670 330 L670 360"/>
+      <path class="svg-arrow-head" d="M670 366 L665 357 L675 357 Z"/>
+
+      <rect class="svg-box-c1" x="500" y="370" width="340" height="34" rx="8"/>
+      <text class="svg-small" x="670" y="391" text-anchor="middle">Chunked Prefill + APC 压缩实际重算量</text>
+
+      <text class="svg-small" x="230" y="415" text-anchor="middle">两代之间默认的 Swap 分支被移除</text>
+    </svg>
+    <figcaption>图 1：V0 与 V1 的抢占决策路径。V1 删掉了并行序列数判断与整个 swapped 分支（§5.2.4、§5.3）。</figcaption>
+  </figure>
+</section>
+
+<section class="block" id="results">
+  <div class="sec-head"><span class="sec-num">06</span><h2>为什么重算更便宜：一笔硬件经济账</h2></div>
+  <p class="sec-sub">读完这节你应该能用带宽与算力的相对速度解释 V1 的选择。</p>
+  <p>
+    把一条 70B 模型、8192 Token 上下文的请求 KV 换出，要搬运约 <code data-src="§8.2">2.5 GiB</code> 数据（原文记作 2.5 GB）；换回再搬一次，共约 <code data-src="§8.2">5 GiB</code>。
+    按 §3.4 给出的 PCIe 4.0 x16 单向 <code data-src="§3.4">25–32 GB/s</code> 估算，纯传输时间约 <code data-src="§3.4">0.17–0.21 s</code>，还没算驱动、分配与排队开销<span class="infer">推断</span>（按 5 GiB ÷ 带宽换算，原文未给实测）。
+    搬运时间随 KV 线性增长，重算却是一次 compute-bound 的批量 Prefill，可以靠并行摊薄<span class="infer">推断</span>（由 §3.4 的瓶颈列与 §1.1 的 Roofline 对照得出）。
+  </p>
+  <p>
+    更关键的是<strong>阻塞效应</strong>：Swap 占用 PCIe 与显存总线，换入换出期间其他请求的 Decode 也会被拖慢。Recomputation 只占用 GPU 算力，而 GPU 算力恰好是 Chunked Prefill 可以调度、APC 可以减免的那部分。
+  </p>
+  <p>
+    第三层是<strong>系统复杂度</strong>：去掉 Swap 意味着不需要预留 CPU 固定内存、不需要双分配器同步、不需要维护 <code>swapped</code> 队列。V1 的调度器因此能被压成一个 <code>{req_id: num_tokens}</code> 字典。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>边界：重算不是免费的，Swap 也不是完全没用</h2></div>
+  <p class="sec-sub">读完这节你应该知道：什么场景下抢占策略的选择仍然重要。</p>
+  <ul>
+    <li><strong>重算依赖前缀缓存。</strong>如果请求前缀没有命中 APC，重算就是实打实地重跑 Prefill；长上下文、低命中率场景下，被抢占的代价显著上升。</li>
+    <li><strong>TTFT 会变长。</strong>被抢占的请求插回 waiting 队首，但必须等显存恢复且重新 Prefill，用户感知到的首字延迟变长。Swap 保留了数据，恢复时间取决于 PCIe 带宽；PCIe 足够快时可能比重算恢复更快<span class="infer">推断</span>（由两条路的成本结构对比得出，原文未断言哪种恢复更快）。</li>
+    <li><strong>多序列组仍有争议。</strong>V0 用 Swap 保护 Parallel Sampling 的多条分支；按 V1 统一重算的规则，多分支组也没有 Swap 分支可走，会全部回滚<span class="infer">推断</span>（由 §5.3「统一 Recomputation」推出，原文未单独讨论多分支组）。分支越多、前缀越长，重算成本越高——这是 V1 简化换来的代价。</li>
+    <li><strong>硬件差异。</strong>“PCIe 相对慢”是当前 GPU 代际的判断。如果未来互联带宽追上算力增长，Swap 的经济账可能重新成立；策略选择本质上取决于硬件比例，而不是某条固定规则。</li>
+  </ul>
+  <p>
+    一句话总结：V1 删掉 Swap 不是因为它错，而是因为在当前硬件比例下，重算的综合成本更低、系统更简单。这个判断会随硬件变化而变化。
+  </p>
+</section>
+
+<footer>
+  <div>抢占机制：Swapping 与 Recomputation 的分流</div>
+  <div class="src">
+    来源：飞书技术文档《vLLM高效推理全链路揭秘》（2026-11-25）· §3.4、§5.2.4、§5.3、§8.2<br>
+    延伸：<a href="https://blog.vllm.ai/2025/01/27/v1-alpha-release.html">vLLM V1 发布博客</a> ·
+    <a href="https://arxiv.org/abs/2309.06180">PagedAttention (SOSP 2023)</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var policies = {
+    v0swap: {
+      steps: [
+        { state: 'RUNNING', cls: 'running', desc: '序列组正在 Decode，n = 2 条并行分支。', queue: 'running: [seq0] · swapped: [] · waiting: []' },
+        { state: 'SWAPPED', cls: 'swapped', desc: 'can_append_slot 失败 → preempt 队尾 → 整组物理块换出到 CPU。', queue: 'running: [] · swapped: [seq0] · waiting: []' },
+        { state: 'RUNNING', cls: 'running', desc: '本轮无新抢占且显存恢复 → 从 CPU 换回 GPU，继续 Decode。', queue: 'running: [seq0] · swapped: [] · waiting: []' }
+      ]
+    },
+    v0recomp: {
+      steps: [
+        { state: 'RUNNING', cls: 'running', desc: '单输出请求正在 Decode，n = 1。', queue: 'running: [seq0] · swapped: [] · waiting: []' },
+        { state: 'WAITING', cls: 'waiting', desc: '释放全部物理块，已生成 Token 合并进 Prompt，插回 waiting 队首。', queue: 'running: [] · swapped: [] · waiting: [seq0]' },
+        { state: 'RUNNING（prefill）', cls: 'prefill', desc: '显存富余 → 从 Prompt 重新 Prefill。', queue: 'running: [seq0] · swapped: [] · waiting: []' },
+        { state: 'RUNNING', cls: 'running', desc: '重算完成，恢复 Decode。', queue: 'running: [seq0] · swapped: [] · waiting: []' }
+      ]
+    },
+    v1: {
+      steps: [
+        { state: 'RUNNING', cls: 'running', desc: '请求正在 Decode；V1 只有一个 running 队列。', queue: 'running: [seq0] · waiting: []' },
+        { state: 'WAITING', cls: 'waiting', desc: '显存不足 → 统一 Recomputation：释放块，合并 Token，插回 waiting 队首<span class="infer">推断</span>（§5.3 未说明队列位置）。', queue: 'running: [] · waiting: [seq0]' },
+        { state: 'RUNNING（prefill）', cls: 'prefill', desc: 'Chunked Prefill 调度重算；命中 APC 的前缀块直接跳过。', queue: 'running: [seq0] · waiting: []' },
+        { state: 'RUNNING', cls: 'running', desc: '恢复 Decode。全程没有 SWAPPED 状态。', queue: 'running: [seq0] · waiting: []' }
+      ]
+    }
+  };
+  var cur = 'v0swap';
+  var idx = 0;
+  var stateLine = document.getElementById('stateLine');
+  var queueLine = document.getElementById('queueLine');
+  var advanceBtn = document.getElementById('advanceBtn');
+  var resetBtn = document.getElementById('resetBtn');
+  if (!stateLine || !queueLine || !advanceBtn || !resetBtn) return;
+
+  function render() {
+    var p = policies[cur];
+    var s = p.steps[idx];
+    stateLine.innerHTML = '<span class="state-badge ' + s.cls + '">' + s.state + '</span>' + s.desc;
+    queueLine.textContent = s.queue;
+    advanceBtn.textContent = idx >= p.steps.length - 1 ? '从头开始' : '推进';
+  }
+
+  advanceBtn.addEventListener('click', function () {
+    var p = policies[cur];
+    idx = idx >= p.steps.length - 1 ? 0 : idx + 1;
+    render();
+  });
+  resetBtn.addEventListener('click', function () {
+    idx = 0;
+    render();
+  });
+
+  var btns = document.querySelectorAll('.rule-btn[data-policy]');
+  btns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      btns.forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      cur = b.getAttribute('data-policy');
+      idx = 0;
+      render();
+    });
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

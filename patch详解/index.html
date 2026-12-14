@@ -1,244 +1,102 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content="Patch 就是把一张大图像切分成多个小方块（小图像块），然后把每个小方块当作一个”token”（类似文本中的单词）来处理。\n为什么需要 Patch？ 传统 CNN：\n图像 [224×224×3] → Conv → Pool → ... → 特征 Vision Transformer (ViT)：\n">
-<title>patch详解</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Patch 就是把一张大图像切分成多个小方块（小图像块），然后把每个小方块当作一个”token”（类似文本中的单词）来处理。 为什么需要 Patch？ 传统 CNN： 图像 [224×224×3] → Conv → Pool → ... → 特征 Vision Transformer (ViT)： 图像 …">
+  <title>patch详解 · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/patch%E8%AF%A6%E8%A7%A3/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="patch详解">
+  <meta property="og:description" content="Patch 就是把一张大图像切分成多个小方块（小图像块），然后把每个小方块当作一个”token”（类似文本中的单词）来处理。 为什么需要 Patch？ 传统 CNN： 图像 [224×224×3] → Conv → Pool → ... → 特征 Vision Transformer (ViT)： 图像 …">
+  <meta property="og:url" content="https://blog.vllbc.top/patch%E8%AF%A6%E8%A7%A3/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="patch详解">
+  <meta name="twitter:description" content="Patch 就是把一张大图像切分成多个小方块（小图像块），然后把每个小方块当作一个”token”（类似文本中的单词）来处理。 为什么需要 Patch？ 传统 CNN： 图像 [224×224×3] → Conv → Pool → ... → 特征 Vision Transformer (ViT)： 图像 …">
 
-<link rel="canonical" href="https://blog.vllbc.top/patch%E8%AF%A6%E8%A7%A3/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="patch详解">
-<meta property='og:description' content="Patch 就是把一张大图像切分成多个小方块（小图像块），然后把每个小方块当作一个”token”（类似文本中的单词）来处理。\n为什么需要 Patch？ 传统 CNN：\n图像 [224×224×3] → Conv → Pool → ... → 特征 Vision Transformer (ViT)：\n">
-<meta property='og:url' content='https://blog.vllbc.top/patch%E8%AF%A6%E8%A7%A3/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='LLM' /><meta property='article:tag' content='VLM' /><meta property='article:published_time' content='2025-10-28T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2025-10-28T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="patch详解">
-<meta name="twitter:description" content="Patch 就是把一张大图像切分成多个小方块（小图像块），然后把每个小方块当作一个”token”（类似文本中的单词）来处理。\n为什么需要 Patch？ 传统 CNN：\n图像 [224×224×3] → Conv → Pool → ... → 特征 Vision Transformer (ViT)：\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/vlm/" style="background-color: hsl(150, 60%, 84%); color: hsl(150, 60%, 15%);">
-                VLM
-            </a>
-        
-            
-            
-            
-            <a href="/categories/llm/" style="background-color: hsl(184, 60%, 84%); color: hsl(184, 60%, 15%);">
-                LLM
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/patch%E8%AF%A6%E8%A7%A3/">patch详解</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2025-10-28T00:00:00Z'>2025-10-28</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 9 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <p><strong>Patch</strong>
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--teal"></i>LLM 架构
+        </span><span class="mg-sep">·</span>
+          <time datetime="2025-10-28">2025.10.28</time></div><h1 class="mg-article-head__title" id="mg-article-title">patch详解</h1></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <p><strong>Patch</strong>
 就是把一张大图像切分成多个<strong>小方块</strong>（小图像块），然后把每个小方块当作一个”token”（类似文本中的单词）来处理。</p>
 <h4 id="为什么需要-patch"><strong>为什么需要 Patch？</strong></h4>
 <p><strong>传统 CNN</strong>：</p>
@@ -500,7 +358,7 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb18-1"><a h
 <span id="cb18-4"><a href="#cb18-4" aria-hidden="true" tabindex="-1"></a><span class="co"># LLM中的视觉token数量</span></span>
 <span id="cb18-5"><a href="#cb18-5" aria-hidden="true" tabindex="-1"></a>llm_vision_tokens <span class="op">=</span> num_patches <span class="op">/</span> (spatial_merge_size²)</span></code></pre></div>
 <h4 id="不同图像尺寸的对比"><strong>不同图像尺寸的对比</strong></h4>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 13%" />
 <col style="width: 16%" />
@@ -547,7 +405,7 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb18-1"><a h
 <td>4096/4 = <strong>1024</strong></td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h3 id="代码证据">5.4 代码证据</h3>
 <h4 id="spatial-merge-配置"><strong>1. Spatial Merge 配置</strong></h4>
 <div class="sourceCode" id="cb19"><pre
@@ -647,9 +505,12 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb26-1"><a h
 <span id="cb26-12"><a href="#cb26-12" aria-hidden="true" tabindex="-1"></a>]</span>
 <span id="cb26-13"><a href="#cb26-13" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb26-14"><a href="#cb26-14" aria-hidden="true" tabindex="-1"></a><span class="co"># 总长度 = 7 + 1 + 256 + 1 + 8 = 273 tokens</span></span></code></pre></div>
-<p><strong>关键发现</strong>： - 原始 patches：1024 个 - <strong>LLM
-中实际占用</strong>：256 个 ✅ - 减少比例：1024/256 =
-<strong>4倍</strong>（2×2 merge）</p>
+<p><strong>关键发现</strong>：</p>
+<ul>
+<li>原始 patches：1024 个</li>
+<li><strong>LLM 中实际占用</strong>：256 个 ✅</li>
+<li>减少比例：1024/256 = <strong>4倍</strong>（2×2 merge）</li>
+</ul>
 <h3 id="可视化对比">5.8 可视化对比</h3>
 <pre><code>原始Patches: 32×32 = 1024
 ┌──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┐
@@ -670,7 +531,7 @@ LLM Tokens: 16×16 = 256
 
 每个LLM Token = 2×2 = 4个原始patches的信息</code></pre>
 <h3 id="不同模型对比">5.9 不同模型对比</h3>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>模型</th>
@@ -711,7 +572,7 @@ LLM Tokens: 16×16 = 256
 <td>1024</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p><strong>结论</strong>：新版多模态模型普遍使用 Spatial Merge
 来减少视觉 token 数量！</p>
 <h3 id="总结">5.10 总结</h3>
@@ -737,7 +598,7 @@ LLM Tokens:  256 个  ← 实际占用
 <hr />
 <h2 id="附录">附录</h2>
 <h3 id="a.-关键术语表">A. 关键术语表</h3>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>术语</th>
@@ -782,7 +643,7 @@ LLM Tokens:  256 个  ← 实际占用
 <td>张量并行</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h3 id="b.-参考资源">B. 参考资源</h3>
 <ul>
 <li>Megatron-LM GitHub: https://github.com/NVIDIA/Megatron-LM</li>
@@ -796,186 +657,86 @@ LLM Tokens:  256 个  ← 实际占用
 <strong>作者</strong>: AI Assistant based on Pai-Megatron-Patch codebase
 analysis</p>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/llm/">LLM</a>
-        
-            <a href="/tags/vlm/">VLM</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/agentic-rl/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">agentic RL</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/llm/">#LLM</a><a href="/tags/vlm/">#VLM</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/qwen3vl-deepseek/">qwen3vl&#43;deepseek</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/%E5%BF%AB%E9%80%9F%E5%85%A5%E9%97%A8/">快速入门</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-3"><a href="#patch-切分过程图解">4.2 Patch 切分过程（图解）</a></li><li class="mg-toc-lvl-3"><a href="#代码实现详解">4.3 代码实现详解</a></li><li class="mg-toc-lvl-3"><a href="#d-patch-vs-3d-patch">4.4 2D Patch vs 3D Patch</a></li><li class="mg-toc-lvl-3"><a href="#具体数值示例">4.5 具体数值示例</a></li><li class="mg-toc-lvl-3"><a href="#patch-的优势与挑战">4.6 Patch 的优势与挑战</a></li><li class="mg-toc-lvl-2"><a href="#视觉-token-在-llm-中的实际占用">5. 视觉 Token 在 LLM
+中的实际占用</a></li><li class="mg-toc-lvl-3"><a href="#核心答案">5.1 核心答案</a></li><li class="mg-toc-lvl-3"><a href="#完整转换链路">5.2 完整转换链路</a></li><li class="mg-toc-lvl-3"><a href="#计算公式">5.3 计算公式</a></li><li class="mg-toc-lvl-3"><a href="#代码证据">5.4 代码证据</a></li><li class="mg-toc-lvl-3"><a href="#视频的情况">5.5 视频的情况</a></li><li class="mg-toc-lvl-3"><a href="#为什么要做-spatial-merge">5.6 为什么要做 Spatial Merge？</a></li><li class="mg-toc-lvl-3"><a href="#实际序列示例">5.7 实际序列示例</a></li><li class="mg-toc-lvl-3"><a href="#可视化对比">5.8 可视化对比</a></li><li class="mg-toc-lvl-3"><a href="#不同模型对比">5.9 不同模型对比</a></li><li class="mg-toc-lvl-3"><a href="#总结">5.10 总结</a></li><li class="mg-toc-lvl-2"><a href="#附录">附录</a></li><li class="mg-toc-lvl-3"><a href="#a.-关键术语表">A. 关键术语表</a></li><li class="mg-toc-lvl-3"><a href="#b.-参考资源">B. 参考资源</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/memory%E8%AE%BA%E6%96%87%E6%95%B4%E7%90%86/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">memory论文整理</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/context_engineering/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">context_engineering</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-3"><a href="#patch-切分过程图解">4.2 Patch 切分过程（图解）</a></li><li class="mg-toc-lvl-3"><a href="#代码实现详解">4.3 代码实现详解</a></li><li class="mg-toc-lvl-3"><a href="#d-patch-vs-3d-patch">4.4 2D Patch vs 3D Patch</a></li><li class="mg-toc-lvl-3"><a href="#具体数值示例">4.5 具体数值示例</a></li><li class="mg-toc-lvl-3"><a href="#patch-的优势与挑战">4.6 Patch 的优势与挑战</a></li><li class="mg-toc-lvl-2"><a href="#视觉-token-在-llm-中的实际占用">5. 视觉 Token 在 LLM
+中的实际占用</a></li><li class="mg-toc-lvl-3"><a href="#核心答案">5.1 核心答案</a></li><li class="mg-toc-lvl-3"><a href="#完整转换链路">5.2 完整转换链路</a></li><li class="mg-toc-lvl-3"><a href="#计算公式">5.3 计算公式</a></li><li class="mg-toc-lvl-3"><a href="#代码证据">5.4 代码证据</a></li><li class="mg-toc-lvl-3"><a href="#视频的情况">5.5 视频的情况</a></li><li class="mg-toc-lvl-3"><a href="#为什么要做-spatial-merge">5.6 为什么要做 Spatial Merge？</a></li><li class="mg-toc-lvl-3"><a href="#实际序列示例">5.7 实际序列示例</a></li><li class="mg-toc-lvl-3"><a href="#可视化对比">5.8 可视化对比</a></li><li class="mg-toc-lvl-3"><a href="#不同模型对比">5.9 不同模型对比</a></li><li class="mg-toc-lvl-3"><a href="#总结">5.10 总结</a></li><li class="mg-toc-lvl-2"><a href="#附录">附录</a></li><li class="mg-toc-lvl-3"><a href="#a.-关键术语表">A. 关键术语表</a></li><li class="mg-toc-lvl-3"><a href="#b.-参考资源">B. 参考资源</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/qwen/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">qwen</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/%E4%BF%A1%E7%94%A8%E5%88%86%E9%85%8D/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">信用分配</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
 
-
-
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
-
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
-    }
-</script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
-    </body>
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script></body>
 </html>

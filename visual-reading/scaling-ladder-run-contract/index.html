@@ -1,0 +1,444 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 2.15 | §3.3 | 18000000000000/8388608/1000000 |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-11">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scaling Ladder 与 Run Contract：千卡长跑的可预测性</title>
+<meta name="description" content="Marin 535B-A23B 预训练经验：开跑前的四张底账、花 1% 预算建参考轨迹的 Scaling Ladder、五层监控体系，以及四个硬核实战教训。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-c1{fill:var(--c1-soft);stroke:var(--c1);stroke-width:1.1}
+.flow .svg-box-c2{fill:var(--c2-soft);stroke:var(--c2);stroke-width:1.1}
+.flow .svg-box-c3{fill:var(--c3-soft);stroke:var(--c3);stroke-width:1.1}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:9.5px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.2;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.flow .svg-loop{stroke:var(--c2);stroke-width:1.2;fill:none;stroke-dasharray:5 4}
+.calc-row{display:grid;grid-template-columns:110px 1fr 64px;gap:12px;align-items:center;margin:10px 0}
+.calc-row label{font-size:12.5px;color:var(--text-soft)}
+.calc-row .val{font-family:"JetBrains Mono",monospace;font-size:13px;text-align:right;color:var(--text)}
+.readout-row{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0 6px}
+.readout-box{flex:1;min-width:140px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg-soft)}
+.readout-box .r-k{font-size:11px;color:var(--text-soft)}
+.readout-box .r-v{font-family:"JetBrains Mono",monospace;font-size:19px;font-weight:700;color:var(--text);margin-top:2px}
+.ladder-step{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:12.5px}
+.ladder-bar{height:10px;border-radius:5px;background:var(--accent);opacity:.85}
+.ladder-name{font-family:"JetBrains Mono",monospace;font-size:11.5px;color:var(--text);width:64px}
+.ladder-meta{font-size:11px;color:var(--text-soft)}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .calc-row{grid-template-columns:92px 1fr 56px}
+  .flow .svg-small{font-size:10px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">Scaling Ladder · Run Contract</div>
+    <nav>
+      <a href="#problem">问题</a>
+      <a href="#prior">闭环</a>
+      <a href="#ladder">Ladder</a>
+      <a href="#budget">预算手算</a>
+      <a href="#arch">监控体系</a>
+      <a href="#results">实战教训</a>
+      <a href="#limits">边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>大规模训练 · MoE · 训练运维</span>
+  <h1>Scaling Ladder 与 Run Contract：千卡长跑的可预测性</h1>
+  <p class="hero-sub">
+    大规模训练不能等异常发生以后才判断正常与否；训练开始之前，就应该知道它大概应该怎么走。
+    Marin 535B-A23B（Mochi）的 18T Token Hero Run 用一套 14 步闭环把这件事工程化：先签四张底账，再花 1% 预算跑 Scaling Ladder 建立“正常参考轨迹”，最后才点燃正式训练。
+  </p>
+  <div class="meta">
+    <span>Marin 535B-A23B · 2026</span>
+    <a href="https://wandb.ai/marin-community/marin_moe/reports/535B-A23B-18T-Token-Hero-Run-Scaling-Ladder--VmlldzoxNzc2MDM5Ng" target="_blank" rel="noopener">W&amp;B 报告 ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    新手跑大规模训练是被动救火：配好 Megatron → 启动 → 看 loss → OOM 调参 → loss 炸了拍脑袋降 LR。
+    Owner 跑的是闭环：<strong>训练目标 → Run Contract → Scaling Ladder → 定义 Expected Dynamics → Hero Run → 观测 → 假设 → Replay → 根因 → 干预 → 验证 → 继续</strong>。
+  </p>
+  <p>
+    Run Contract 是四张底账：Model（12 项）、Parallelism（为什么这么切，且 EP 往往是从 Dense DP 内部切出来的，不能连乘）、Data（10 项 + VLM 7 项）、Token/Compute Budget（9 项）。
+  </p>
+  <p>
+    Scaling Ladder 不是“随便训个小模型跑通代码”，而是保持 7 项一致的等比船模试验：Marin 在 d6144 之前跑了 d768 → d1024 → d1536 → d2048，统一约 791 tokens / active parameter，只花正式预算约 1%。
+    它抓出了 grad norm 随 horizon 增长的问题，提前引入 Logit Z-Loss，更重要的是给正式 Run 留下了“正常参考轨迹”。
+  </p>
+  <p>
+    最短的教训：<strong>不要根据单一指标的绝对大小判断异常，要根据训练阶段与 reference trajectory 判断异常。</strong>
+    Ladder 显示训练前约 40% 阶段 grad norm 本就会持续增长，进入 LR decay 后才下降——Hero Run 再出现该现象时团队没有慌张干预。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§3.4">1<small>%</small></div>
+      <div class="k">Scaling Ladder 占正式训练预算的比例；换来一条可对照的正常轨迹</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§5.3">0.00008<small>nats</small></div>
+      <div class="k">Marin 切换 ragged all-to-all 时 201-step 匹配重放与旧实现的平均 loss 差</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§5.1">40<small>%</small></div>
+      <div class="k">上下文从 4K 拉到 65K 后 MoE Token Drop 的比例；4K 时约 7%</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>千卡长跑的第一原则：先知道正常长什么样</h2></div>
+  <p class="sec-sub">读完这节你应该知道为什么“看 loss 调参”在大规模训练里必然失效。</p>
+  <p>
+    单卡训练可以容忍试错：跑挂了重来，几小时的成本。千卡级 Hero Run 不行——Marin 这一跑用了 11 台 GB200 NVL72 机架、约 3 个月、18T tokens、约 2.7×10²⁴ FLOPs。
+    一次错误的 LR 调整、一次把 bug 带进正式预算，代价是整条轨迹作废。
+  </p>
+  <p>
+    更麻烦的是，很多“异常”其实是正常的：grad norm 在训练前 40% 阶段本就会持续上升，进入 LR decay 后才下降；
+    token drop 会随上下文长度自然恶化；step time 会随数据长度分布波动。没有参考轨迹，你无法区分“正常动力学”与“真的坏了”。
+  </p>
+  <p>
+    所以第一原则是：<strong>训练开始之前，就应该知道它大概应该怎么走。</strong>这不是一句口号，而是一套可交付物——Run Contract 四张底账 + 一条来自小规模 Ladder 的 expected trajectory。
+  </p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>Run Contract：开跑前签下的四张底账</h2></div>
+  <p class="sec-sub">读完这节你应该能说出每张底账至少三个必填项。</p>
+  <div class="card">
+    <div class="card-head"><span class="pill p1">Model</span><h4>12 项必记</h4></div>
+    <div class="sub">
+      Dense / MoE / VLM、上下文长度、<strong>总参数 vs 激活参数</strong>（535B 决定权重与优化器显存，23B 决定单 token FLOPs）、层数 / hidden / 注意力类型、
+      专家数 / Top-K / 共享专家、VLM 的 ViT 与 Projector。写不清这 12 项，后面的显存与吞吐估算全是猜。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p2">Parallelism</span><h4>讲清“为什么这么切”</h4></div>
+    <div class="sub">
+      <code>World Size = DP_dense × TP × PP × CP = DP_expert × ETP × EP × PP</code>。
+      <strong>防错提醒：</strong>MoE 中 EP 往往是从 Dense DP 内部切分出来的，千万不要把 <code>DP × TP × PP × CP × EP</code> 全部乘在一起。
+      TP 太大通信占比升高、GEMM 变小；PP 吞吐由最慢 stage 决定；EP 越分散单卡专家参数越少，但 routing 通信越重。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p3">Data</span><h4>10 项 + VLM 7 项</h4></div>
+    <div class="sub">
+      不能只写“用了 2T 数据”。至少记录总 tokens、domain mixture、language mixture、图文比、序列长度分布、分辨率分布、packing 效率、重复率、过滤率、阶段切换点。
+      VLM 另加 text/vision tokens per sample、image count、aspect ratio、分域占比。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p4">Budget</span><h4>9 项算清再开跑</h4></div>
+    <div class="sub">
+      固定长度语言模型：<code>TokensPerStep = GlobalBatchSize × SequenceLength</code>。
+      VLM 因图像 token、packing 与可变长输入，必须统计实际 effective tokens / step，绝不能用 <code>sample 数 × max_seq_len</code>。
+      9 项包括总 tokens、tokens/step、expected steps、tokens/s、wall time、GPU hours、checkpoint cost、eval cost、failure buffer。
+    </div>
+  </div>
+</section>
+
+<section class="block" id="ladder">
+  <div class="sec-head"><span class="sec-num">03</span><h2>Scaling Ladder：花 1% 预算造一艘等比船模</h2></div>
+  <p class="sec-sub">读完这节你应该知道 Ladder 要保持哪 7 项一致，以及它到底回答了什么问题。</p>
+  <p>
+    造万吨巨轮之前，先在水槽里测 1:100、1:50、1:10 的等比船模。Scaling Ladder 同理，但“等比”有严格定义——必须尽量保持 <strong>7 项一致</strong>：
+    架构比例、路由几何、数据配方、优化器配方、batch scaling rule、tokens / active parameter、训练阶段比例。
+  </p>
+  <div class="sim">
+    <div class="sim-top" style="margin-bottom:12px"><strong style="font-size:13px">Marin 的 Ladder 阶梯</strong></div>
+    <div id="ladderViz"></div>
+    <p class="sim-note">
+      d768 → d1024 → d1536 → d2048 约为 1.6B～27.7B 参数，统一约 791 tokens / active parameter，成本约占正式预算 1%；
+      最终 Hero Run 是 d6144（535B-A23B / 18T tokens / 约 390K steps）。阶梯宽度仅示意参数量级，非线性比例。
+    </p>
+  </div>
+  <p>Ladder 集中回答了四个问题，立下三大奇功：</p>
+  <ol>
+    <li><strong>模型效果是否符合 Scaling Projection？</strong>小模型若明显低于预测线，立刻排查 data recipe / architecture / optimizer / implementation bug，绝不把 bug 带进正式千卡预算。</li>
+    <li><strong>Gradient Dynamics 是否随规模改变？</strong>Ladder 发现随训练 horizon 拉长，grad norm 增长超过 4，高 batch 下不加干预可能中途崩溃；团队提前引入权重 10⁻⁴ 的 Logit Z-Loss。</li>
+    <li><strong>MoE Routing 是否随规模恶化？</strong>提前观测 expert load、token drop、router entropy、capacity 随规模的变化。</li>
+    <li><strong>建立正常参考轨迹。</strong>Ladder 显示训练前约 40% 阶段 grad norm 本就会持续增长，进入 LR decay 后才下降——这是后面判断 Hero Run 是否异常的唯一依据。</li>
+  </ol>
+</section>
+
+<section class="block" id="budget">
+  <div class="sec-head"><span class="sec-num">04</span><h2>预算手算：从 GBS 与 Seq 推到总 Token</h2></div>
+  <p class="sec-sub">读完这节你应该能在 30 秒内估算一条 Run 的 token 总量。</p>
+  <div class="sim">
+    <div class="calc-row">
+      <label for="gbsRange">Global Batch</label>
+      <input type="range" id="gbsRange" min="256" max="4096" step="128" value="2048">
+      <span class="val" id="gbsVal">2048</span>
+    </div>
+    <div class="calc-row">
+      <label for="seqRange">Sequence Length</label>
+      <input type="range" id="seqRange" min="1024" max="8192" step="1024" value="4096">
+      <span class="val" id="seqVal">4096</span>
+    </div>
+    <div class="readout-row">
+      <div class="readout-box"><div class="r-k">Tokens / Step</div><div class="r-v" id="tpsOut">8.39M</div></div>
+      <div class="readout-box"><div class="r-k">100K Steps</div><div class="r-v" id="totalOut">839B</div></div>
+      <div class="readout-box"><div class="r-k">到 18T 需 Steps</div><div class="r-v" id="stepsOut">2.15M</div></div>
+    </div>
+    <p class="sim-note">
+      按 <code>TokensPerStep = GBS × Seq</code> 的固定长度公式计算。VLM 因图像 token 与 packing，必须改用实际 effective tokens / step，不能套这个式子。
+      默认值 2048 × 4096 对应文档里的约 8.39M tokens/step 与 100K steps ≈ 839B tokens。
+    </p>
+    <details class="handcalc">
+      <summary>手算：默认参数</summary>
+      <div class="details-body">
+        <p>2048 × 4096 = 8388608 ≈ 8.39M tokens/step。</p>
+        <p>8.39M × 100000 ≈ 839B tokens。</p>
+        <p>Marin 的 18T tokens ÷ 8.39M ≈ 2.15M steps；实际 Hero Run 约 390K steps，说明其 GBS × Seq 远大于默认值——这正是 Run Contract 要提前算清的原因。</p>
+      </div>
+    </details>
+  </div>
+  <p>
+    预算算完还要拆 Step Time。回答“MFU 为什么从 45% 掉到 38%”必须把 step time 拆成 11 项：
+    dataloader、H2D、forward、TP comm、EP dispatch、expert compute、EP combine、backward、DP reduce-scatter、optimizer、logging/checkpoint。
+    只看总 step time，你永远不知道是数据变长、专家失衡、还是 kernel 退化。
+  </p>
+</section>
+
+<section class="block" id="arch">
+  <div class="sec-head"><span class="sec-num">05</span><h2>14 步闭环与五层监控</h2></div>
+  <p class="sec-sub">读完这节你应该能画出从训练目标到 Run Retrospective 的完整回路。</p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 430" width="100%" role="img" aria-label="14 步训练闭环流程图">
+      <rect class="svg-panel" x="10" y="10" width="880" height="410" rx="12"/>
+      <text class="svg-title" x="450" y="36" text-anchor="middle">可预测 → 可观测 → 可诊断 → 可验证 → 可恢复</text>
+
+      <rect class="svg-box-c1" x="30" y="54" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="95" y="81" text-anchor="middle">训练目标</text>
+      <rect class="svg-box-c1" x="180" y="54" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="245" y="74" text-anchor="middle">Run</text>
+      <text class="svg-label" x="245" y="90" text-anchor="middle">Contract</text>
+      <rect class="svg-box-c1" x="330" y="54" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="395" y="74" text-anchor="middle">Scaling</text>
+      <text class="svg-label" x="395" y="90" text-anchor="middle">Ladder</text>
+      <rect class="svg-box-c1" x="480" y="54" width="160" height="44" rx="7"/>
+      <text class="svg-label" x="560" y="74" text-anchor="middle">定义 Expected</text>
+      <text class="svg-label" x="560" y="90" text-anchor="middle">Dynamics</text>
+      <rect class="svg-box-accent" x="660" y="54" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="725" y="81" text-anchor="middle">正式 Hero Run</text>
+      <rect class="svg-box-accent" x="810" y="54" width="60" height="44" rx="7"/>
+      <text class="svg-small" x="840" y="80" text-anchor="middle">开跑</text>
+
+      <path class="svg-arrow" d="M160 76 L174 76"/><path class="svg-arrow-head" d="M180 76 L171 71 L171 81 Z"/>
+      <path class="svg-arrow" d="M310 76 L324 76"/><path class="svg-arrow-head" d="M330 76 L321 71 L321 81 Z"/>
+      <path class="svg-arrow" d="M460 76 L474 76"/><path class="svg-arrow-head" d="M480 76 L471 71 L471 81 Z"/>
+      <path class="svg-arrow" d="M640 76 L654 76"/><path class="svg-arrow-head" d="M660 76 L651 71 L651 81 Z"/>
+
+      <path class="svg-arrow" d="M725 98 L725 128"/>
+      <path class="svg-arrow-head" d="M725 134 L720 125 L730 125 Z"/>
+
+      <rect class="svg-box" x="660" y="140" width="210" height="44" rx="7"/>
+      <text class="svg-label" x="765" y="167" text-anchor="middle">实时 Observability</text>
+      <rect class="svg-box" x="470" y="140" width="160" height="44" rx="7"/>
+      <text class="svg-label" x="550" y="167" text-anchor="middle">发现偏离</text>
+      <rect class="svg-box" x="310" y="140" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="375" y="167" text-anchor="middle">提出假设</text>
+      <rect class="svg-box" x="110" y="140" width="170" height="44" rx="7"/>
+      <text class="svg-label" x="195" y="167" text-anchor="middle">Replay / 对照实验</text>
+      <rect class="svg-box" x="30" y="140" width="50" height="44" rx="7"/>
+      <text class="svg-small" x="55" y="166" text-anchor="middle">确定根因</text>
+
+      <path class="svg-arrow" d="M840 162 L852 162 L852 204 L55 204 L55 188"/>
+      <path class="svg-arrow-head" d="M55 182 L50 191 L60 191 Z"/>
+      <path class="svg-arrow" d="M280 162 L304 162"/><path class="svg-arrow-head" d="M310 162 L301 157 L301 167 Z"/>
+      <path class="svg-arrow" d="M440 162 L464 162"/><path class="svg-arrow-head" d="M470 162 L461 157 L461 167 Z"/>
+      <path class="svg-arrow" d="M630 162 L654 162"/><path class="svg-arrow-head" d="M660 162 L651 157 L651 167 Z"/>
+
+      <path class="svg-arrow" d="M55 204 L55 236"/>
+      <path class="svg-arrow-head" d="M55 242 L50 233 L60 233 Z"/>
+
+      <rect class="svg-box-c3" x="30" y="248" width="180" height="44" rx="7"/>
+      <text class="svg-label" x="120" y="275" text-anchor="middle">干预 / 回滚 / 恢复</text>
+      <rect class="svg-box-c3" x="240" y="248" width="150" height="44" rx="7"/>
+      <text class="svg-label" x="315" y="275" text-anchor="middle">验证训练轨迹</text>
+      <rect class="svg-box-c3" x="420" y="248" width="130" height="44" rx="7"/>
+      <text class="svg-label" x="485" y="275" text-anchor="middle">继续训练</text>
+      <rect class="svg-box-c3" x="580" y="248" width="160" height="44" rx="7"/>
+      <text class="svg-label" x="660" y="275" text-anchor="middle">Run Retrospective</text>
+
+      <path class="svg-arrow" d="M210 270 L234 270"/><path class="svg-arrow-head" d="M240 270 L231 265 L231 275 Z"/>
+      <path class="svg-arrow" d="M390 270 L414 270"/><path class="svg-arrow-head" d="M420 270 L411 265 L411 275 Z"/>
+      <path class="svg-arrow" d="M550 270 L574 270"/><path class="svg-arrow-head" d="M580 270 L571 265 L571 275 Z"/>
+      <path class="svg-loop" d="M740 270 L790 270 L790 76 L660 76"/>
+      <path class="svg-arrow-head" d="M654 76 L663 71 L663 81 Z"/>
+      <text class="svg-small" x="795" y="180" transform="rotate(90 795 180)">下一轮 Run</text>
+
+      <rect class="svg-box" x="30" y="316" width="840" height="88" rx="8"/>
+      <text class="svg-label" x="45" y="338">五层监控：</text>
+      <text class="svg-small" x="45" y="358">L1 Optimization　Loss · Grad Norm · Update Ratio · LR 阶段（warmup / plateau / decay / cooldown）</text>
+      <text class="svg-small" x="45" y="376">L2 MoE Routing　Entropy · Tokens/Expert · Max/Mean · Token Drop · Capacity · A2A</text>
+      <text class="svg-small" x="45" y="394">L3 VLM　ViT / Projector / LLM 梯度 · Vision/Text Ratio · 分辨率分位 · PP Stage 耗时</text>
+      <text class="svg-small" x="530" y="358">L4 Data　Mixture · 序列长度 · Packing · 失败率 · 重复率</text>
+      <text class="svg-small" x="530" y="376">L5 System　Step Time 11 拆 · Tokens/s · MFU/HFU · HBM max</text>
+      <text class="svg-small" x="530" y="394">（HBM 永远盯 max across ranks，不是均值）</text>
+    </svg>
+    <figcaption>图 1：14 步闭环与五层监控（§2、§4）。闭环的价值在于“异常 → 假设 → 重放 → 根因”是可重复的流程，而不是拍脑袋。</figcaption>
+  </figure>
+  <p>
+    五层监控里最容易被忽略的是 L4 数据健康：它必须和 Loss 同屏显示。第 5 万步 STEM 占比从 10% 切到 40% 引起的 Loss 抬升完全正常，
+    没有数据面板就会误判为优化器失稳。同理，L5 的 HBM 永远看 <code>max across ranks</code>——全集群平均 70 GB、最忙卡 137 GB，决定 OOM 的是后者。
+  </p>
+</section>
+
+<section class="block" id="results">
+  <div class="sec-head"><span class="sec-num">06</span><h2>四个实战教训</h2></div>
+  <p class="sec-sub">读完这节你应该能复述每个教训的因果链与解法。</p>
+
+  <h4 class="sub-h">教训一：长上下文首先是专家负载灾难</h4>
+  <p>
+    4K 上下文时，一个 batch 里有 16 篇五花八门的独立文章，语义多样性高，专家雨露均沾，Token Drop 约 7%。
+    拉到 65K 后，同样的 token 预算只能塞下 1 篇超长代码仓库，token 语义高度相关 → 路由决策高度相关 → 全部涌向少数代码专家 → Token Drop 飙到约 40%。
+  </p>
+  <div class="eq"><code>context ↑ → 独立 sequence 数 ↓ → batch 语义多样性 ↓ → routing 多样性 ↓ → 专家集中度 ↑ → token drop / 通信偏斜 ↑</code></div>
+  <p>
+    Marin 的解法：预训练主动从 4K 起步，中后期分阶段扩到 16K → 65K；同步把 All-to-All 升级为 Ragged 实现，向 near-dropless 演进。
+    每次做 4K → 32K → 128K 扩展，都要重新观察 6 项指标：routing entropy、expert load、token drop、All-to-All、HBM、loss。
+  </p>
+
+  <h4 class="sub-h">教训二：单卡 OOM 先查 per-rank 专家分布</h4>
+  <p>
+    正常时 4 张 EP 卡分别收 1000 / 1100 / 950 / 1050 tokens；一旦失衡变成 3200 / 300 / 300 / 300，GPU0 瞬间承受超过 3 倍的 expert activation + dispatch buffer + intermediate activation + communication buffer，
+    单卡 HBM peak 撞顶 OOM。即便不 OOM，也会沦为全集群 straggler，拉高整步时、拖低 MFU。
+    <strong>第一反应永远是查 per-rank expert token 分布，而不是盲目减全局 batch。</strong>
+  </p>
+
+  <h4 class="sub-h">教训三：换内核必须做 Checkpoint Replay</h4>
+  <p>
+    涉及 TP/PP/EP、kernel、FlashAttention、Transformer Engine、NCCL、checkpoint loader、权重转换、data loader、packing、MoE dispatch 这 10 类底层改动，
+    绝不能只验“能跑、loss 在降”。标准做法是固定 checkpoint、batch order、seed、config 四要素，让旧实现（Control）与新实现（Treatment）并行重放 100～500 步，
+    对比 loss、grad norm、param norm、update norm、routing entropy、token dropping、MFU、tokens/s、HBM 九项。
+  </p>
+  <p>
+    Marin 的标杆案例：Hero Run 中途切换 ragged all-to-all / NCCL 实现时，做了约 201-step 匹配重放，实测与旧实现平均 loss 差仅 0.00008 nats，
+    且 MFU 与显存显著更优，才正式 promote 到主线。
+  </p>
+
+  <h4 class="sub-h">教训四：容灾是必然事件，不是意外</h4>
+  <p>
+    千卡长跑中硬件故障、网络故障、host OOM、process hang 不是“会不会发生”，而是“什么时候发生”。Marin 在切换 ragged all-to-all 期间遇到过
+    GPU 利用率 100% 但步数纹丝不动的 Silent Hang（communication busy wait / collective deadlock / NCCL hang / rank desync），
+    靠 Progress Watchdog（step progress timeout + process stall timeout）自动结束卡死 gang 并重试恢复。
+  </p>
+  <p>
+    535B 单份 checkpoint 达 TB 级别，太勤拖慢训练、太稀重做太贵。Marin 用小时级 rolling resume checkpoint + 每 6000 步 permanent checkpoint，
+    把目标从“零故障”改成“最小化 Lost Compute”的闭环：故障 → 停异常 gang → 换坏节点 → 加载最近 ckpt → 轨迹延续。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>边界：Ladder 能保证什么，不能保证什么</h2></div>
+  <p class="sec-sub">读完这节你应该知道这套方法论的适用前提与失效条件。</p>
+  <ul>
+    <li><strong>Ladder 保证的是“可预测”，不是“必成功”。</strong>它能把 implementation bug、配方错误挡在正式预算之前，但无法消除硬件故障与数据分布突变。</li>
+    <li><strong>7 项一致是理想要求，不是总能做到。</strong>小模型与大模型的 routing geometry、batch scaling rule 只能近似；Ladder 的参考轨迹本身有误差，判读时要留带宽。</li>
+    <li><strong>单一指标绝对值不能判异常。</strong>grad norm 增长超过 4 在特定阶段是正常的；只有结合训练阶段、LR 阶段与 reference trajectory 才有意义。</li>
+    <li><strong>MFU 的口径要先对齐。</strong>MoE 按 Active Params 算；含重计算叫 HFU。拿不同口径的 MFU 横向比较没有意义。</li>
+    <li><strong>14 步闭环依赖组织能力。</strong>Checkpoint Fork、A/B 短窗口、promote/rollback 都需要训练框架支持快速分叉；没有这套基础设施，闭环会退化成事后复盘。</li>
+  </ul>
+  <p>
+    一句话收束：Scaling Ladder 买到的不是“不会出事”，而是“出事时能在 10 分钟内判断是数据、优化器、路由还是硬件”。
+    这个判断速度，才是千卡长跑真正的成本优势。
+  </p>
+</section>
+
+<footer>
+  <div>Scaling Ladder 与 Run Contract：千卡长跑的可预测性</div>
+  <div class="src">
+    来源：飞书技术文档《Marin 535B-A23B 预训练经验蒸馏》（2026-11）· §1–§6<br>
+    原始报告：<a href="https://wandb.ai/marin-community/marin_moe/reports/535B-A23B-18T-Token-Hero-Run-Scaling-Ladder--VmlldzoxNzc2MDM5Ng" target="_blank" rel="noopener">W&amp;B · 535B-A23B 18T Token Hero Run + Scaling Ladder</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  // ---- Ladder 阶梯 ----
+  var ladder = [
+    { name: 'd768', params: '~1.6B', w: 12 },
+    { name: 'd1024', params: '同配方', w: 22 },
+    { name: 'd1536', params: '同配方', w: 42 },
+    { name: 'd2048', params: '~27.7B', w: 58 },
+    { name: 'd6144', params: '535B-A23B', w: 100 }
+  ];
+  var viz = document.getElementById('ladderViz');
+  if (viz) {
+    viz.innerHTML = ladder.map(function (s, i) {
+      var hot = i === ladder.length - 1;
+      return '<div class="ladder-step">' +
+        '<span class="ladder-name">' + s.name + '</span>' +
+        '<span class="ladder-bar" style="width:' + s.w + '%;background:' + (hot ? 'var(--accent)' : 'var(--c1)') + '"></span>' +
+        '<span class="ladder-meta">' + s.params + (hot ? ' · 18T tokens · ~390K steps' : '') + '</span>' +
+      '</div>';
+    }).join('');
+  }
+
+  // ---- Token 预算计算器 ----
+  var gbs = document.getElementById('gbsRange');
+  var seq = document.getElementById('seqRange');
+  var gbsVal = document.getElementById('gbsVal');
+  var seqVal = document.getElementById('seqVal');
+  var tpsOut = document.getElementById('tpsOut');
+  var totalOut = document.getElementById('totalOut');
+  var stepsOut = document.getElementById('stepsOut');
+  if (!gbs || !seq || !gbsVal || !seqVal || !tpsOut || !totalOut || !stepsOut) return;
+
+  function fmt(n) {
+    if (n >= 1e12) return (n / 1e12).toFixed(2) + 'T';
+    if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    return String(n);
+  }
+
+  function calc() {
+    var g = Number(gbs.value);
+    var s = Number(seq.value);
+    gbsVal.textContent = g;
+    seqVal.textContent = s;
+    var tps = g * s;
+    tpsOut.textContent = fmt(tps);
+    totalOut.textContent = fmt(tps * 100000);
+    stepsOut.textContent = fmt(18000000000000 / tps);
+  }
+
+  gbs.addEventListener('input', calc);
+  seq.addEventListener('input', calc);
+  calc();
+})();
+</script>
+</body>
+</html>

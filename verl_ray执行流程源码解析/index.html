@@ -1,244 +1,105 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content=" 来源：【AI Infra】【RLHF框架】一、VeRL中基于Ray的执行流程源码解析（作者：白强伟）\n前置知识：[[Engineering/coding/verl/ray前置知识]] 提到此篇博客\n">
-<title>veRL基于Ray的执行流程源码解析（一）</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="来源：【AI Infra】【RLHF框架】一、VeRL中基于Ray的执行流程源码解析（作者：白强伟） 前置知识：Engineering/coding/verl/ray前置知识 提到此篇博客 VeRL 是字节开源的 LLM RL 后训练框架，完整设计思路见论文《HybridFlow: A Flexible and …">
+  <title>veRL基于Ray的执行流程源码解析（一） · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/verl_ray%E6%89%A7%E8%A1%8C%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="veRL基于Ray的执行流程源码解析（一）">
+  <meta property="og:description" content="来源：【AI Infra】【RLHF框架】一、VeRL中基于Ray的执行流程源码解析（作者：白强伟） 前置知识：Engineering/coding/verl/ray前置知识 提到此篇博客 VeRL 是字节开源的 LLM RL 后训练框架，完整设计思路见论文《HybridFlow: A Flexible and …">
+  <meta property="og:url" content="https://blog.vllbc.top/verl_ray%E6%89%A7%E8%A1%8C%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="veRL基于Ray的执行流程源码解析（一）">
+  <meta name="twitter:description" content="来源：【AI Infra】【RLHF框架】一、VeRL中基于Ray的执行流程源码解析（作者：白强伟） 前置知识：Engineering/coding/verl/ray前置知识 提到此篇博客 VeRL 是字节开源的 LLM RL 后训练框架，完整设计思路见论文《HybridFlow: A Flexible and …">
 
-<link rel="canonical" href="https://blog.vllbc.top/verl_ray%E6%89%A7%E8%A1%8C%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="veRL基于Ray的执行流程源码解析（一）">
-<meta property='og:description' content=" 来源：【AI Infra】【RLHF框架】一、VeRL中基于Ray的执行流程源码解析（作者：白强伟）\n前置知识：[[Engineering/coding/verl/ray前置知识]] 提到此篇博客\n">
-<meta property='og:url' content='https://blog.vllbc.top/verl_ray%E6%89%A7%E8%A1%8C%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='coding' /><meta property='article:tag' content='verl' /><meta property='article:tag' content='ray' /><meta property='article:tag' content='single_controller' /><meta property='article:tag' content='RayWorkerGroup' /><meta property='article:published_time' content='2026-06-04T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-06-04T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="veRL基于Ray的执行流程源码解析（一）">
-<meta name="twitter:description" content=" 来源：【AI Infra】【RLHF框架】一、VeRL中基于Ray的执行流程源码解析（作者：白强伟）\n前置知识：[[Engineering/coding/verl/ray前置知识]] 提到此篇博客\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/coding/" style="background-color: hsl(47, 60%, 84%); color: hsl(47, 60%, 15%);">
-                Coding
-            </a>
-        
-            
-            
-            
-            <a href="/categories/verl/" style="background-color: hsl(322, 60%, 84%); color: hsl(322, 60%, 15%);">
-                Verl
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/verl_ray%E6%89%A7%E8%A1%8C%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/">veRL基于Ray的执行流程源码解析（一）</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2026-06-04T00:00:00Z'>2026-06-04</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 8 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <blockquote>
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--moss"></i>系统与工程
+        </span><span class="mg-sep">·</span>
+          <time datetime="2026-06-04">2026.06.04</time></div><h1 class="mg-article-head__title" id="mg-article-title">veRL基于Ray的执行流程源码解析（一）</h1><div class="mg-vr-strip">
+        <span>本篇配有单页交互式精读：<strong>verl &#43; Ray 训练架构</strong></span>
+        <a href="/visual-reading/verl-ray-rl-training/">打开交互精读 →</a>
+      </div></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <blockquote>
 <p>来源：<a href="https://zhuanlan.zhihu.com/p/29997527557">【AI
 Infra】【RLHF框架】一、VeRL中基于Ray的执行流程源码解析</a>（作者：白强伟）</p>
 <p>前置知识：[[Engineering/coding/verl/ray前置知识]] 提到此篇博客</p>
@@ -409,13 +270,19 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb5-1"><a hr
 <span id="cb5-45"><a href="#cb5-45" aria-hidden="true" tabindex="-1"></a>        meta <span class="op">=</span> WorkerMeta(store<span class="op">=</span>store)</span>
 <span id="cb5-46"><a href="#cb5-46" aria-hidden="true" tabindex="-1"></a>        <span class="co"># 将 meta(store) 信息更新到当前实例的 __dict__ 中并配置环境变量</span></span>
 <span id="cb5-47"><a href="#cb5-47" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._configure_with_meta(meta<span class="op">=</span>meta)</span></code></pre></div>
-<p><strong>要点</strong>： - <code>Worker</code> 继承自
+<p><strong>要点</strong>：</p>
+<ul>
+<li><code>Worker</code> 继承自
 <code>WorkerHelper</code>，<code>WorkerHelper</code>
-提供唯一的功能就是获得当前节点的 IP 地址和可用端口号。 - 核心方法包括
-<code>__new__</code> 和 <code>__init__</code>： - <code>__new__</code>
-针对 rank 0 配置 <code>MASTER_ADDR</code> 和 <code>MASTER_PORT</code> -
-<code>__init__</code> 将 <code>world_size</code>、<code>rank</code>
-保存在当前实例中</p>
+提供唯一的功能就是获得当前节点的 IP 地址和可用端口号。</li>
+<li>核心方法包括 <code>__new__</code> 和 <code>__init__</code>：
+<ul>
+<li><code>__new__</code> 针对 rank 0 配置 <code>MASTER_ADDR</code> 和
+<code>MASTER_PORT</code></li>
+<li><code>__init__</code> 将 <code>world_size</code>、<code>rank</code>
+保存在当前实例中</li>
+</ul></li>
+</ul>
 <h3 id="自定义-worker-的例子">2. 自定义 Worker 的例子</h3>
 <p>Worker
 本身不执行具体计算任务，需要用户继承该类实现自定义计算任务。下面是一个模拟”数据并行
@@ -550,9 +417,11 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb8-1"><a hr
 <span id="cb8-17"><a href="#cb8-17" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> inner</span>
 <span id="cb8-18"><a href="#cb8-18" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb8-19"><a href="#cb8-19" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> decorator</span></code></pre></div>
-<p><code>register</code> 仅包含两个功能： 1. 若参数是
-future，则获得实际的值 2. 为被装饰函数添加 <code>MAGIC_ATTR</code>
-属性</p>
+<p><code>register</code> 仅包含两个功能：</p>
+<ol type="1">
+<li>若参数是 future，则获得实际的值</li>
+<li>为被装饰函数添加 <code>MAGIC_ATTR</code> 属性</li>
+</ol>
 <h2 id="四rayclasswithinitargs">四、RayClassWithInitArgs</h2>
 <p><code>RayClassWithInitArgs</code> 保存了通过 <code>@ray.remote</code>
 定义的 Actor 类，以及一些用于异步调用该 Actor
@@ -634,9 +503,12 @@ GPU 对应多少个 CPU，因为 colocate 的 actor 至少要有 1 个 CPU。</p
 <p><code>RayWorkerGroup</code> 扮演着资源分配和调度 Worker
 的协调器角色，核心方法包括：<code>_init_with_resource_pool</code>、<code>_bind_worker_method</code>
 和 <code>execute_all_async</code>。</p>
-<p><code>__init__</code> 中核心两件事： 1. 在指定的资源池上启动 worker
-2. 将 worker 的某些方法绑定到 workergroup 上，方便直接通过 workergroup
-进行调用</p>
+<p><code>__init__</code> 中核心两件事：</p>
+<ol type="1">
+<li>在指定的资源池上启动 worker</li>
+<li>将 worker 的某些方法绑定到 workergroup 上，方便直接通过 workergroup
+进行调用</li>
+</ol>
 <div class="sourceCode" id="cb13"><pre
 class="sourceCode python"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 简化后代码，原始代码位于 verl/single_controller/ray/base.py</span></span>
 <span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> RayWorkerGroup(WorkerGroup):</span>
@@ -713,10 +585,12 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb16-1"><a h
 <span id="cb16-12"><a href="#cb16-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> func</span></code></pre></div>
 <p><code>func_generator</code>
 的功能是构造一个函数。<code>method_name</code> 实际就是自定义 worker
-中使用装饰器 <code>register</code> 的函数。构造的新函数会： 1.
-先对参数调用 <code>dispatch_fn</code> 2. 然后执行
-<code>method_name</code> 方法 3. 最后用 <code>collect_fn</code>
-产生最终输出</p>
+中使用装饰器 <code>register</code> 的函数。构造的新函数会：</p>
+<ol type="1">
+<li>先对参数调用 <code>dispatch_fn</code></li>
+<li>然后执行 <code>method_name</code> 方法</li>
+<li>最后用 <code>collect_fn</code> 产生最终输出</li>
+</ol>
 <h4 id="bind_worker_method-源码">3.2 <code>_bind_worker_method</code>
 源码</h4>
 <div class="sourceCode" id="cb17"><pre
@@ -765,192 +639,84 @@ href="https://zhuanlan.zhihu.com/p/1918280771946382774">VeRL(v0.2.0.post2)系列
 <li>[[Engineering/coding/verl/veRL_colocate实现源码解析]]</li>
 </ul>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/coding/">Coding</a>
-        
-            <a href="/tags/verl/">Verl</a>
-        
-            <a href="/tags/ray/">Ray</a>
-        
-            <a href="/tags/single_controller/">Single_controller</a>
-        
-            <a href="/tags/rayworkergroup/">RayWorkerGroup</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/verl_colocate%E5%AE%9E%E7%8E%B0%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">veRL中colocate实现源码解析（二）</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/coding/">#coding</a><a href="/tags/verl/">#verl</a><a href="/tags/ray/">#ray</a><a href="/tags/single_controller/">#single_controller</a><a href="/tags/rayworkergroup/">#RayWorkerGroup</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/nano-vllm%E9%98%85%E8%AF%BB%E7%AC%94%E8%AE%B0/">nano-vllm 全代码精读笔记:用 1200 行 Python 理解 vLLM 推理引擎</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/verl_colocate%E5%AE%9E%E7%8E%B0%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/">veRL中colocate实现源码解析（二）</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#一overview">一、Overview</a></li><li class="mg-toc-lvl-3"><a href="#一个例子">1. 一个例子</a></li><li class="mg-toc-lvl-3"><a href="#整体设计">2. 整体设计</a></li><li class="mg-toc-lvl-2"><a href="#二数据交换协议dataproto">二、数据交换协议：DataProto</a></li><li class="mg-toc-lvl-3"><a href="#基础结构">1. 基础结构</a></li><li class="mg-toc-lvl-3"><a href="#使用示例">2. 使用示例</a></li><li class="mg-toc-lvl-3"><a href="#dataprotofuture">3. DataProtoFuture</a></li><li class="mg-toc-lvl-2"><a href="#三基础执行单元worker">三、基础执行单元：Worker</a></li><li class="mg-toc-lvl-3"><a href="#代码解析">1. 代码解析</a></li><li class="mg-toc-lvl-3"><a href="#自定义-worker-的例子">2. 自定义 Worker 的例子</a></li><li class="mg-toc-lvl-3"><a href="#装饰器">3. 装饰器</a></li><li class="mg-toc-lvl-2"><a href="#四rayclasswithinitargs">四、RayClassWithInitArgs</a></li><li class="mg-toc-lvl-2"><a href="#五资源池rayresourcepool">五、资源池：RayResourcePool</a></li><li class="mg-toc-lvl-3"><a href="#ray-中的-placement-group">1. Ray 中的 Placement Group</a></li><li class="mg-toc-lvl-3"><a href="#rayresourcepool">2. RayResourcePool</a></li><li class="mg-toc-lvl-2"><a href="#六rayworkergroup">六、RayWorkerGroup</a></li><li class="mg-toc-lvl-3"><a href="#启动-workers_init_with_resource_pool">1. 启动 Workers：_init_with_resource_pool</a></li><li class="mg-toc-lvl-3"><a href="#异步执行execute_all_async">2. 异步执行：execute_all_async</a></li><li class="mg-toc-lvl-3"><a href="#worker-方法绑定至-workergroup_bind_worker_method">3. worker 方法绑定至 workergroup：_bind_worker_method</a></li><li class="mg-toc-lvl-2"><a href="#参考资料">参考资料</a></li><li class="mg-toc-lvl-2"><a href="#相关笔记">相关笔记</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/metrics%E6%80%BB%E7%BB%93/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">metrics总结</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/dataset/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">Dataset</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#一overview">一、Overview</a></li><li class="mg-toc-lvl-3"><a href="#一个例子">1. 一个例子</a></li><li class="mg-toc-lvl-3"><a href="#整体设计">2. 整体设计</a></li><li class="mg-toc-lvl-2"><a href="#二数据交换协议dataproto">二、数据交换协议：DataProto</a></li><li class="mg-toc-lvl-3"><a href="#基础结构">1. 基础结构</a></li><li class="mg-toc-lvl-3"><a href="#使用示例">2. 使用示例</a></li><li class="mg-toc-lvl-3"><a href="#dataprotofuture">3. DataProtoFuture</a></li><li class="mg-toc-lvl-2"><a href="#三基础执行单元worker">三、基础执行单元：Worker</a></li><li class="mg-toc-lvl-3"><a href="#代码解析">1. 代码解析</a></li><li class="mg-toc-lvl-3"><a href="#自定义-worker-的例子">2. 自定义 Worker 的例子</a></li><li class="mg-toc-lvl-3"><a href="#装饰器">3. 装饰器</a></li><li class="mg-toc-lvl-2"><a href="#四rayclasswithinitargs">四、RayClassWithInitArgs</a></li><li class="mg-toc-lvl-2"><a href="#五资源池rayresourcepool">五、资源池：RayResourcePool</a></li><li class="mg-toc-lvl-3"><a href="#ray-中的-placement-group">1. Ray 中的 Placement Group</a></li><li class="mg-toc-lvl-3"><a href="#rayresourcepool">2. RayResourcePool</a></li><li class="mg-toc-lvl-2"><a href="#六rayworkergroup">六、RayWorkerGroup</a></li><li class="mg-toc-lvl-3"><a href="#启动-workers_init_with_resource_pool">1. 启动 Workers：_init_with_resource_pool</a></li><li class="mg-toc-lvl-3"><a href="#异步执行execute_all_async">2. 异步执行：execute_all_async</a></li><li class="mg-toc-lvl-3"><a href="#worker-方法绑定至-workergroup_bind_worker_method">3. worker 方法绑定至 workergroup：_bind_worker_method</a></li><li class="mg-toc-lvl-2"><a href="#参考资料">参考资料</a></li><li class="mg-toc-lvl-2"><a href="#相关笔记">相关笔记</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/agent_loop/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">agent_loop</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/batch_size%E8%A7%A3%E9%87%8A/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">batch_size 解释</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
 
-
-
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
-
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
-    }
-</script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
-    </body>
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script></body>
 </html>

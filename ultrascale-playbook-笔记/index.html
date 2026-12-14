@@ -1,244 +1,105 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content=" 来源：The Ultra-Scale Playbook: Training LLMs on GPU Clusters（Hugging Face nanotron 团队，2025）\nBibTeX: Tazi et al., “The Ultra-Scale Playbook: Training LLMs on GPU Clusters”, 2025.\n配套仓库：nanotron（生产级）、picotron（教学级）\n原书基于 4100+ 组分布式实验、16k+ 测试运行 的实测数据写成，是当前最系统的分布式 LLM 训练手册。本文按主线整理：先把”为什么会爆显存”的代价讲清楚，再讲 5 种并行 + ZeRO 怎么对付这些代价，最后给出选型决策三步法。所有公式、表格、决策规则均保留原文细节。\n">
-<title>The Ultra-Scale Playbook 学习笔记</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="来源：The Ultra-Scale Playbook: Training LLMs on GPU Clusters（Hugging Face nanotron 团队，2025） BibTeX: Tazi et al., “The Ultra-Scale Playbook: Training LLMs on GPU …">
+  <title>The Ultra-Scale Playbook 学习笔记 · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/ultrascale-playbook-%E7%AC%94%E8%AE%B0/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="The Ultra-Scale Playbook 学习笔记">
+  <meta property="og:description" content="来源：The Ultra-Scale Playbook: Training LLMs on GPU Clusters（Hugging Face nanotron 团队，2025） BibTeX: Tazi et al., “The Ultra-Scale Playbook: Training LLMs on GPU …">
+  <meta property="og:url" content="https://blog.vllbc.top/ultrascale-playbook-%E7%AC%94%E8%AE%B0/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="The Ultra-Scale Playbook 学习笔记">
+  <meta name="twitter:description" content="来源：The Ultra-Scale Playbook: Training LLMs on GPU Clusters（Hugging Face nanotron 团队，2025） BibTeX: Tazi et al., “The Ultra-Scale Playbook: Training LLMs on GPU …">
 
-<link rel="canonical" href="https://blog.vllbc.top/ultrascale-playbook-%E7%AC%94%E8%AE%B0/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="The Ultra-Scale Playbook 学习笔记">
-<meta property='og:description' content=" 来源：The Ultra-Scale Playbook: Training LLMs on GPU Clusters（Hugging Face nanotron 团队，2025）\nBibTeX: Tazi et al., “The Ultra-Scale Playbook: Training LLMs on GPU Clusters”, 2025.\n配套仓库：nanotron（生产级）、picotron（教学级）\n原书基于 4100+ 组分布式实验、16k+ 测试运行 的实测数据写成，是当前最系统的分布式 LLM 训练手册。本文按主线整理：先把”为什么会爆显存”的代价讲清楚，再讲 5 种并行 + ZeRO 怎么对付这些代价，最后给出选型决策三步法。所有公式、表格、决策规则均保留原文细节。\n">
-<meta property='og:url' content='https://blog.vllbc.top/ultrascale-playbook-%E7%AC%94%E8%AE%B0/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='LLM' /><meta property='article:tag' content='Pretraining' /><meta property='article:tag' content='Distributed Training' /><meta property='article:tag' content='Parallelism' /><meta property='article:tag' content='Tensor Parallelism' /><meta property='article:tag' content='Pipeline Parallelism' /><meta property='article:tag' content='ZeRO' /><meta property='article:tag' content='FSDP' /><meta property='article:tag' content='Flash Attention' /><meta property='article:tag' content='FP8' /><meta property='article:tag' content='MoE' /><meta property='article:published_time' content='2026-06-24T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-06-24T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="The Ultra-Scale Playbook 学习笔记">
-<meta name="twitter:description" content=" 来源：The Ultra-Scale Playbook: Training LLMs on GPU Clusters（Hugging Face nanotron 团队，2025）\nBibTeX: Tazi et al., “The Ultra-Scale Playbook: Training LLMs on GPU Clusters”, 2025.\n配套仓库：nanotron（生产级）、picotron（教学级）\n原书基于 4100+ 组分布式实验、16k+ 测试运行 的实测数据写成，是当前最系统的分布式 LLM 训练手册。本文按主线整理：先把”为什么会爆显存”的代价讲清楚，再讲 5 种并行 + ZeRO 怎么对付这些代价，最后给出选型决策三步法。所有公式、表格、决策规则均保留原文细节。\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/pretraining/" style="background-color: hsl(356, 60%, 84%); color: hsl(356, 60%, 15%);">
-                Pretraining
-            </a>
-        
-            
-            
-            
-            <a href="/categories/llm/" style="background-color: hsl(184, 60%, 84%); color: hsl(184, 60%, 15%);">
-                LLM
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/ultrascale-playbook-%E7%AC%94%E8%AE%B0/">The Ultra-Scale Playbook 学习笔记</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2026-06-24T00:00:00Z'>2026-06-24</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 18 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <blockquote>
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--accent"></i>后训练与预训练
+        </span><span class="mg-sep">·</span>
+          <time datetime="2026-06-24">2026.06.24</time></div><h1 class="mg-article-head__title" id="mg-article-title">The Ultra-Scale Playbook 学习笔记</h1><div class="mg-vr-strip">
+        <span>本篇配有单页交互式精读：<strong>Ultra-Scale 训练的容错与 Checkpoint</strong></span>
+        <a href="/visual-reading/ultrasale-training-fault-tolerance/">打开交互精读 →</a>
+      </div></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <blockquote>
 <p>来源：<a
 href="https://huggingface.co/spaces/nanotron/ultrascale-playbook">The
 Ultra-Scale Playbook: Training LLMs on GPU Clusters</a>（Hugging Face
@@ -282,7 +143,7 @@ tokens 训 14T tokens。DeepSeek-V3 还做了 batch 渐进：从 3072 序列 →
 15360 序列（前 469B tokens），之后保持 15360。</p>
 <h3 id="显存占用四大件">显存占用四大件</h3>
 <p>训练时显存里有四样东西：</p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>项目</th>
@@ -307,7 +168,7 @@ tokens 训 14T tokens。DeepSeek-V3 还做了 batch 渐进：从 3072 序列 →
 <td>forward 留的中间张量，backward 要用</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>额外开销：CUDA kernel 通常占 1-2
 GB（<code>torch.ones((1,1)).to("cuda")</code> 后用
 <code>nvidia-smi</code> 可见），加上 buffer /
@@ -337,7 +198,7 @@ m_{opt} = (4+4)N
 weights</strong>。有些库（如 nanotron）把梯度也用 FP32
 累加，牺牲内存换数值稳定。</p>
 <p>直观感受：</p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>模型规模</th>
@@ -367,7 +228,7 @@ weights</strong>。有些库（如 nanotron）把梯度也用 FP32
 <td>8100 GB</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <blockquote>
 <p><strong>7B 模型就已经超过单张 H100（80
 GB）了</strong>——这是后面所有分布式方案的动机。</p>
@@ -392,7 +253,7 @@ class="math inline">\(bs=1\)</span>）：短序列（≤2K）activation
 Recomputation（gradient checkpointing）</h3>
 <p>基本思路：forward 时丢一些 activation，backward
 时再算回来——<strong>用算力换显存</strong>。</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 25%" />
@@ -422,14 +283,18 @@ compute</strong></td>
 <td>几乎免费</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>DeepSeek-V3 还把 attention
 激活本身也压得更小（<strong>MLA，Multi-Head Latent
 Attention</strong>），进一步减少选择性 checkpoint 要存的量。</p>
-<p>两个易混概念： - <strong>HFU (Hardware FLOPS
-Utilization)</strong>：含 recomputation 的实际 FLOPs 算利用率 -
-<strong>MFU (Model FLOPS Utilization)</strong>：只算 forward + backward
-必要的 FLOPs 算利用率——更反映<strong>模型本身的硬件利用</strong></p>
+<p>两个易混概念：</p>
+<ul>
+<li><strong>HFU (Hardware FLOPS Utilization)</strong>：含 recomputation
+的实际 FLOPs 算利用率</li>
+<li><strong>MFU (Model FLOPS Utilization)</strong>：只算 forward +
+backward 必要的 FLOPs
+算利用率——更反映<strong>模型本身的硬件利用</strong></li>
+</ul>
 <p>跨硬件对比时更推荐 MFU（如果某卡显存大到能省去 recomputation，那它的
 HFU 低但训练更快是合理的）。</p>
 <p>现代训练基本默认用 <strong>Flash Attention</strong>，它原生把
@@ -473,7 +338,7 @@ state、grad、param。复制造成显存冗余——这就是 ZeRO 出场的动
 Optimizer）</h2>
 <p>沿 DP 轴把 optimizer state、grad、param <strong>分片</strong>到各
 rank，消除冗余；分片代价是额外通信。</p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>Stage</th>
@@ -498,7 +363,7 @@ rank，消除冗余；分片代价是额外通信。</p>
 <td><strong>3Ψ</strong></td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>通用内存公式（每 rank）：</p>
 <p><span class="math display">\[
 m_{rank} = \frac{2\Psi + 2\Psi + k\Psi}{N_d}
@@ -578,12 +443,15 @@ B_2, \dots] = [AB_1, AB_2, \dots]\)</span>——结果直接拆开，不需通�
 <li><strong>FFN</strong>：先 Column Linear（gate + up），再 Row
 Linear（down）</li>
 </ul>
-<p>约束： - <strong>TP 度不能超过 Q/K/V 的 head 数</strong>（GQA 下要 ≤
-KV head 数）。比如 Llama-3 70B 用 GQA，KV head 8，所以 TP=8 恰好到顶。 -
-TP 通信发生在<strong>每一次 forward / backward</strong>——所以 TP
-度大会被通信拖垮。</p>
+<p>约束：</p>
+<ul>
+<li><strong>TP 度不能超过 Q/K/V 的 head 数</strong>（GQA 下要 ≤ KV head
+数）。比如 Llama-3 70B 用 GQA，KV head 8，所以 TP=8 恰好到顶。</li>
+<li>TP 通信发生在<strong>每一次 forward / backward</strong>——所以 TP
+度大会被通信拖垮。</li>
+</ul>
 <h3 id="通信模式小结">通信模式小结</h3>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>矩阵类型</th>
@@ -606,7 +474,7 @@ TP 通信发生在<strong>每一次 forward / backward</strong>——所以 TP
 <td>all-gather 梯度</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>每次 Column + Row 一对共 <code>2 * seq * bs * h / TP</code>
 字节/层，<strong>远多于</strong>
 ZeRO-3（<code>Ψ = L * 16h²</code>）。所以 TP 通常<strong>只放在 node
@@ -617,7 +485,7 @@ ZeRO-3（<code>Ψ = L * 16h²</code>）。所以 TP 通常<strong>只放在 node
 hidden——浪费。</p>
 <p>SP 把 TP 区域<strong>外</strong>（即 LN / Dropout / Residual）按
 sequence 维切，配合 TP 通信交错：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -652,7 +520,7 @@ sequence 维切，配合 TP 通信交错：</p>
 <td>h full, s sharded</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p><strong>关键收益</strong>：Row Linear 之后那个 all-reduce 被替换成
 reduce-scatter，省下一半通信量（因为接下来 SP 区域只需要 sharded
 状态）。Megatron-LM 的论文里 SP 带来 ~10-15% 的吞吐提升。</p>
@@ -712,7 +580,7 @@ t_f\)</span>）：</p>
 r_{bubble} = \frac{(p-1)(t_f+t_b)}{m(t_f+t_b)} = \frac{p-1}{m}
 \]</span></p>
 <h3 id="调度方案演进">调度方案演进</h3>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 25%" />
@@ -751,7 +619,7 @@ chunk，micro-batch 在 chunk 间循环</td>
 class="math inline">\(v\)</span> 倍降幅）</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>Llama 3.1 用 1F1B + Interleaved Stages + 可调 depth-first /
 breadth-first 调度。</p>
 <p>实测经验：跨 node 时 PP 比 TP 强很多——同样从 1 node（p=8）扩到 2
@@ -784,7 +652,7 @@ all-to-all</strong>。</p>
 </blockquote>
 <h2 id="d-parallelism-综合">10 5D Parallelism 综合</h2>
 <p>五种并行 + 三档 ZeRO 的对比：</p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>方法</th>
@@ -843,10 +711,10 @@ all-to-all</strong>。</p>
 <td>同上</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h3 id="pp-vs-zero-3">PP vs ZeRO-3</h3>
 <p>两者都是”沿模型深度切 param”，但有重要区别：</p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th></th>
@@ -881,7 +749,7 @@ all-to-all</strong>。</p>
 <td>大 grad_acc（藏 bubble）</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>DeepSeek-V3 训练用 <strong>PP + ZeRO-1</strong>（注意是 ZeRO-1 不是
 ZeRO-3），是 PP 与 ZeRO-1 / ZeRO-2 组合的典型例子。<strong>ZeRO-3 与 PP
 不常组合</strong>——叠加通信代价太大，除非你能把 GBS 撑得很高。</p>
@@ -900,7 +768,7 @@ ZeRO-3），是 PP 与 ZeRO-1 / ZeRO-2 组合的典型例子。<strong>ZeRO-3 �
 <h2 id="选型决策三步法">11 选型决策三步法</h2>
 <h3 id="step-1把单卡训练跑通">Step 1：把单卡训练跑通</h3>
 <p><strong>GPU-rich case</strong>（卡多）：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 50%" />
 <col style="width: 50%" />
@@ -929,10 +797,17 @@ ZeRO-3），是 PP 与 ZeRO-1 / ZeRO-2 组合的典型例子。<strong>ZeRO-3 �
 <td>推荐 <strong>TP=8 + DP（ZeRO-2）+ PP</strong></td>
 </tr>
 </tbody>
-</table></div>
-<p>特殊情况： - 长序列 → 叠 CP（跨 node） - MoE → 叠 EP（跨 node）</p>
-<p><strong>GPU-poor case</strong>（卡少）： - 开启 full activation
-recomputation（牺牲 30-40% 速度换显存） - 增大 grad_acc</p>
+</table>
+<p>特殊情况：</p>
+<ul>
+<li>长序列 → 叠 CP（跨 node）</li>
+<li>MoE → 叠 EP（跨 node）</li>
+</ul>
+<p><strong>GPU-poor case</strong>（卡少）：</p>
+<ul>
+<li>开启 full activation recomputation（牺牲 30-40% 速度换显存）</li>
+<li>增大 grad_acc</li>
+</ul>
 <h3 id="step-2凑到目标-gbs">Step 2：凑到目标 GBS</h3>
 <p>GBS 不对就要调：</p>
 <ul>
@@ -1002,13 +877,21 @@ Learning Go Brrr From First Principles</a> 是经典入门。</p>
 <p>朴素的 attention 要在 HBM 上<strong>物化</strong> <span
 class="math inline">\(S\)</span> 和 <span
 class="math inline">\(P\)</span> 两个大矩阵——HBM 带宽成了瓶颈。</p>
-<p>Flash Attention 的 trick： - 把 S 切成能在 SM shared memory
-装下的小块 - <strong>online softmax</strong>：不物化完整 S/P，只保存
-max、sum 这些归一化所需的标量 - 直接在 SRAM 里累加部分 O 输出</p>
-<p>效果： - <strong>显存大幅降低</strong>（不存 <span
+<p>Flash Attention 的 trick：</p>
+<ul>
+<li>把 S 切成能在 SM shared memory 装下的小块</li>
+<li><strong>online softmax</strong>：不物化完整 S/P，只保存 max、sum
+这些归一化所需的标量</li>
+<li>直接在 SRAM 里累加部分 O 输出</li>
+</ul>
+<p>效果：</p>
+<ul>
+<li><strong>显存大幅降低</strong>（不存 <span
 class="math inline">\(S\)</span>、<span
-class="math inline">\(P\)</span>） - 顺带去掉 <span
-class="math inline">\(S^2\)</span> 的 naïve attention 复杂度影响</p>
+class="math inline">\(P\)</span>）</li>
+<li>顺带去掉 <span class="math inline">\(S^2\)</span> 的 naïve attention
+复杂度影响</li>
+</ul>
 <p>Flash Attention 2、3 主要是<strong>进一步压榨 GPU</strong>：减少非
 matmul 操作数（FA2）、更精细的 warp / block 划分（FA2）、针对 Hopper
 Tensor Core 的 FP8 优化（FA3）。</p>
@@ -1017,7 +900,7 @@ Tensor Core 的 FP8 优化（FA3）。</p>
 href="https://pytorch.org/blog/flexattention/">FlexAttention</a>。</p>
 </blockquote>
 <h3 id="mixed-precision-training">Mixed Precision Training</h3>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>格式</th>
@@ -1070,7 +953,7 @@ href="https://pytorch.org/blog/flexattention/">FlexAttention</a>。</p>
 <td>范围大但精度差</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>bf16 保留 fp32 的范围，牺牲精度——是当前混合精度的默认。</p>
 <h4 id="fp16-bf16-训练的三个-trick">FP16 / BF16 训练的三个 trick</h4>
 <ol type="1">
@@ -1084,11 +967,16 @@ href="https://pytorch.org/blog/flexattention/">FlexAttention</a>。</p>
 <h4 id="fp8-训练">FP8 训练</h4>
 <p>H100 上 FP8 GEMM 比 BF16 <strong>理论 2×
 FLOPS</strong>——数字诱惑巨大，但不稳定。</p>
-<p>第一次公开大规模成功的是 <strong>DeepSeek-V3</strong>。关键 trick： -
-按 <strong>per-tile</strong> 量化：输入/激活用 <span
+<p>第一次公开大规模成功的是 <strong>DeepSeek-V3</strong>。关键
+trick：</p>
+<ul>
+<li>按 <strong>per-tile</strong> 量化：输入/激活用 <span
 class="math inline">\(1 \times 128\)</span> tile，权重用 <span
-class="math inline">\(128 \times 128\)</span> tile，减少 outlier 影响 -
-主权重、累加梯度保持高精度（BF16/FP32），只有 GEMM 操作本身用 FP8</p>
+class="math inline">\(128 \times 128\)</span> tile，减少 outlier
+影响</li>
+<li>主权重、累加梯度保持高精度（BF16/FP32），只有 GEMM 操作本身用
+FP8</li>
+</ul>
 <p>各方案显存对比：</p>
 <table style="width:100%;">
 <colgroup>
@@ -1179,7 +1067,7 @@ GPU 底层 → Flash Attention → Mixed Precision / FP8。最终能读懂 Llama
 模型规模继续增大，<strong>任何 fine-tuning / inference / 训练
 都越来越可能用上分布式技巧</strong>。这正是该读这本书的时机。</p>
 <h2 id="appendix-a集合通信原语速查">Appendix A：集合通信原语速查</h2>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>原语</th>
@@ -1234,7 +1122,7 @@ GPU 底层 → Flash Attention → Mixed Precision / FP8。最终能读懂 Llama
 <td>checkpoint 同步</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>实现：NCCL（NVIDIA Collective Communications
 Library）是事实标准。</p>
 <h2 id="appendix-b典型-llm-训练规模数量级速查">Appendix B：典型 LLM
@@ -1343,204 +1231,96 @@ FSDP</a></li>
 <li>决策调优：跑通后用 nanotron benchmark 脚本在自己集群扫配置</li>
 </ul>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/llm/">LLM</a>
-        
-            <a href="/tags/pretraining/">Pretraining</a>
-        
-            <a href="/tags/distributed-training/">Distributed Training</a>
-        
-            <a href="/tags/parallelism/">Parallelism</a>
-        
-            <a href="/tags/tensor-parallelism/">Tensor Parallelism</a>
-        
-            <a href="/tags/pipeline-parallelism/">Pipeline Parallelism</a>
-        
-            <a href="/tags/zero/">ZeRO</a>
-        
-            <a href="/tags/fsdp/">FSDP</a>
-        
-            <a href="/tags/flash-attention/">Flash Attention</a>
-        
-            <a href="/tags/fp8/">FP8</a>
-        
-            <a href="/tags/moe/">MoE</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/arcee-trinity-large/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">Arcee AI Trinity Large</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/llm/">#LLM</a><a href="/tags/pretraining/">#Pretraining</a><a href="/tags/distributed-training/">#Distributed Training</a><a href="/tags/parallelism/">#Parallelism</a><a href="/tags/tensor-parallelism/">#Tensor Parallelism</a><a href="/tags/pipeline-parallelism/">#Pipeline Parallelism</a><a href="/tags/zero/">#ZeRO</a><a href="/tags/fsdp/">#FSDP</a><a href="/tags/flash-attention/">#Flash Attention</a><a href="/tags/fp8/">#FP8</a><a href="/tags/moe/">#MoE</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/rl%E9%9D%A2%E8%AF%95%E9%A2%982026/">RL 面试题 2026</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/2025-2026-llm%E6%9E%B6%E6%9E%84%E5%AF%B9%E6%AF%94/">2025-2026 LLM 架构对比</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#高层概览三大挑战与权衡">01 高层概览：三大挑战与权衡</a></li><li class="mg-toc-lvl-2"><a href="#单卡训练基础">02 单卡训练基础</a></li><li class="mg-toc-lvl-3"><a href="#batch-size-的三种单位">Batch Size 的三种单位</a></li><li class="mg-toc-lvl-3"><a href="#显存占用四大件">显存占用四大件</a></li><li class="mg-toc-lvl-3"><a href="#权重-梯度-优化器状态">权重 / 梯度 / 优化器状态</a></li><li class="mg-toc-lvl-3"><a href="#activation-显存">Activation 显存</a></li><li class="mg-toc-lvl-3"><a href="#activation-recomputationgradient-checkpointing">Activation
+Recomputation（gradient checkpointing）</a></li><li class="mg-toc-lvl-3"><a href="#gradient-accumulation">Gradient Accumulation</a></li><li class="mg-toc-lvl-2"><a href="#data-parallelismdp">03 Data Parallelism（DP）</a></li><li class="mg-toc-lvl-3"><a href="#三个-dp-优化">三个 DP 优化</a></li><li class="mg-toc-lvl-3"><a href="#dp-的局限">DP 的局限</a></li><li class="mg-toc-lvl-2"><a href="#zerozero-redundancy-optimizer">04 ZeRO（Zero Redundancy
+Optimizer）</a></li><li class="mg-toc-lvl-3"><a href="#zero-1">ZeRO-1</a></li><li class="mg-toc-lvl-3"><a href="#zero-2">ZeRO-2</a></li><li class="mg-toc-lvl-3"><a href="#zero-3">ZeRO-3</a></li><li class="mg-toc-lvl-3"><a href="#dp-zero-总结">DP / ZeRO 总结</a></li><li class="mg-toc-lvl-2"><a href="#tensor-parallelismtp">05 Tensor Parallelism（TP）</a></li><li class="mg-toc-lvl-3"><a href="#数学基础">数学基础</a></li><li class="mg-toc-lvl-3"><a href="#transformer-block-内的-tp-切法">Transformer Block 内的 TP
+切法</a></li><li class="mg-toc-lvl-3"><a href="#通信模式小结">通信模式小结</a></li><li class="mg-toc-lvl-2"><a href="#sequence-parallelismsp">06 Sequence Parallelism（SP）</a></li><li class="mg-toc-lvl-2"><a href="#context-parallelismcp">07 Context Parallelism（CP）</a></li><li class="mg-toc-lvl-3"><a href="#ring-attention">Ring Attention</a></li><li class="mg-toc-lvl-3"><a href="#zig-zag-ring-attention">Zig-Zag Ring Attention</a></li><li class="mg-toc-lvl-3"><a href="#allgather-vs-all-to-all-实现">AllGather vs All-to-All 实现</a></li><li class="mg-toc-lvl-3"><a href="#与-flash-attention-的关系">与 Flash Attention 的关系</a></li><li class="mg-toc-lvl-2"><a href="#pipeline-parallelismpp">08 Pipeline Parallelism（PP）</a></li><li class="mg-toc-lvl-3"><a href="#bubble-问题">Bubble 问题</a></li><li class="mg-toc-lvl-3"><a href="#调度方案演进">调度方案演进</a></li><li class="mg-toc-lvl-3"><a href="#zerobubble-与-dualpipe">ZeroBubble 与 DualPipe</a></li><li class="mg-toc-lvl-2"><a href="#expert-parallelismep">09 Expert Parallelism（EP）</a></li><li class="mg-toc-lvl-2"><a href="#d-parallelism-综合">10 5D Parallelism 综合</a></li><li class="mg-toc-lvl-3"><a href="#pp-vs-zero-3">PP vs ZeRO-3</a></li><li class="mg-toc-lvl-3"><a href="#组合原则">组合原则</a></li><li class="mg-toc-lvl-2"><a href="#选型决策三步法">11 选型决策三步法</a></li><li class="mg-toc-lvl-3"><a href="#step-1把单卡训练跑通">Step 1：把单卡训练跑通</a></li><li class="mg-toc-lvl-3"><a href="#step-2凑到目标-gbs">Step 2：凑到目标 GBS</a></li><li class="mg-toc-lvl-3"><a href="#step-3优化吞吐">Step 3：优化吞吐</a></li><li class="mg-toc-lvl-3"><a href="#实测经验4100-实验总结">实测经验（4100+ 实验总结）</a></li><li class="mg-toc-lvl-2"><a href="#gpu-底层kernelflash-attentionmixed-precision">12 GPU
+底层：Kernel、Flash Attention、Mixed Precision</a></li><li class="mg-toc-lvl-3"><a href="#gpu-体系结构速览nvidia">GPU 体系结构速览（NVIDIA）</a></li><li class="mg-toc-lvl-3"><a href="#kernel-优化的四个核心">Kernel 优化的四个核心</a></li><li class="mg-toc-lvl-3"><a href="#fused-kernel">Fused Kernel</a></li><li class="mg-toc-lvl-3"><a href="#flash-attention-1-2-3">Flash Attention 1 / 2 / 3</a></li><li class="mg-toc-lvl-3"><a href="#mixed-precision-training">Mixed Precision Training</a></li><li class="mg-toc-lvl-2"><a href="#conclusion结语">13 Conclusion（结语）</a></li><li class="mg-toc-lvl-2"><a href="#appendix-a集合通信原语速查">Appendix A：集合通信原语速查</a></li><li class="mg-toc-lvl-2"><a href="#appendix-b典型-llm-训练规模数量级速查">Appendix B：典型 LLM
+训练规模（数量级速查）</a></li><li class="mg-toc-lvl-2"><a href="#appendix-c通信-vs-计算-overlap-的数学判断">Appendix C：通信 vs
+计算 Overlap 的数学判断</a></li><li class="mg-toc-lvl-3"><a href="#dpbaseline">DP（baseline）</a></li><li class="mg-toc-lvl-3"><a href="#zero-3fsdp">ZeRO-3（FSDP）</a></li><li class="mg-toc-lvl-3"><a href="#tp">TP</a></li><li class="mg-toc-lvl-3"><a href="#pp">PP</a></li><li class="mg-toc-lvl-2"><a href="#appendix-d参考资料">Appendix D：参考资料</a></li><li class="mg-toc-lvl-3"><a href="#里程碑论文">里程碑论文</a></li><li class="mg-toc-lvl-3"><a href="#训练框架">训练框架</a></li><li class="mg-toc-lvl-3"><a href="#内部交叉引用">内部交叉引用</a></li><li class="mg-toc-lvl-2"><a href="#阅读建议">阅读建议</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/deepseek-v3-%E7%B3%BB%E5%88%97/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">DeepSeek V3 系列</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/glm-%E7%B3%BB%E5%88%97/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">GLM 系列（GLM-4.5 / GLM-5）</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#高层概览三大挑战与权衡">01 高层概览：三大挑战与权衡</a></li><li class="mg-toc-lvl-2"><a href="#单卡训练基础">02 单卡训练基础</a></li><li class="mg-toc-lvl-3"><a href="#batch-size-的三种单位">Batch Size 的三种单位</a></li><li class="mg-toc-lvl-3"><a href="#显存占用四大件">显存占用四大件</a></li><li class="mg-toc-lvl-3"><a href="#权重-梯度-优化器状态">权重 / 梯度 / 优化器状态</a></li><li class="mg-toc-lvl-3"><a href="#activation-显存">Activation 显存</a></li><li class="mg-toc-lvl-3"><a href="#activation-recomputationgradient-checkpointing">Activation
+Recomputation（gradient checkpointing）</a></li><li class="mg-toc-lvl-3"><a href="#gradient-accumulation">Gradient Accumulation</a></li><li class="mg-toc-lvl-2"><a href="#data-parallelismdp">03 Data Parallelism（DP）</a></li><li class="mg-toc-lvl-3"><a href="#三个-dp-优化">三个 DP 优化</a></li><li class="mg-toc-lvl-3"><a href="#dp-的局限">DP 的局限</a></li><li class="mg-toc-lvl-2"><a href="#zerozero-redundancy-optimizer">04 ZeRO（Zero Redundancy
+Optimizer）</a></li><li class="mg-toc-lvl-3"><a href="#zero-1">ZeRO-1</a></li><li class="mg-toc-lvl-3"><a href="#zero-2">ZeRO-2</a></li><li class="mg-toc-lvl-3"><a href="#zero-3">ZeRO-3</a></li><li class="mg-toc-lvl-3"><a href="#dp-zero-总结">DP / ZeRO 总结</a></li><li class="mg-toc-lvl-2"><a href="#tensor-parallelismtp">05 Tensor Parallelism（TP）</a></li><li class="mg-toc-lvl-3"><a href="#数学基础">数学基础</a></li><li class="mg-toc-lvl-3"><a href="#transformer-block-内的-tp-切法">Transformer Block 内的 TP
+切法</a></li><li class="mg-toc-lvl-3"><a href="#通信模式小结">通信模式小结</a></li><li class="mg-toc-lvl-2"><a href="#sequence-parallelismsp">06 Sequence Parallelism（SP）</a></li><li class="mg-toc-lvl-2"><a href="#context-parallelismcp">07 Context Parallelism（CP）</a></li><li class="mg-toc-lvl-3"><a href="#ring-attention">Ring Attention</a></li><li class="mg-toc-lvl-3"><a href="#zig-zag-ring-attention">Zig-Zag Ring Attention</a></li><li class="mg-toc-lvl-3"><a href="#allgather-vs-all-to-all-实现">AllGather vs All-to-All 实现</a></li><li class="mg-toc-lvl-3"><a href="#与-flash-attention-的关系">与 Flash Attention 的关系</a></li><li class="mg-toc-lvl-2"><a href="#pipeline-parallelismpp">08 Pipeline Parallelism（PP）</a></li><li class="mg-toc-lvl-3"><a href="#bubble-问题">Bubble 问题</a></li><li class="mg-toc-lvl-3"><a href="#调度方案演进">调度方案演进</a></li><li class="mg-toc-lvl-3"><a href="#zerobubble-与-dualpipe">ZeroBubble 与 DualPipe</a></li><li class="mg-toc-lvl-2"><a href="#expert-parallelismep">09 Expert Parallelism（EP）</a></li><li class="mg-toc-lvl-2"><a href="#d-parallelism-综合">10 5D Parallelism 综合</a></li><li class="mg-toc-lvl-3"><a href="#pp-vs-zero-3">PP vs ZeRO-3</a></li><li class="mg-toc-lvl-3"><a href="#组合原则">组合原则</a></li><li class="mg-toc-lvl-2"><a href="#选型决策三步法">11 选型决策三步法</a></li><li class="mg-toc-lvl-3"><a href="#step-1把单卡训练跑通">Step 1：把单卡训练跑通</a></li><li class="mg-toc-lvl-3"><a href="#step-2凑到目标-gbs">Step 2：凑到目标 GBS</a></li><li class="mg-toc-lvl-3"><a href="#step-3优化吞吐">Step 3：优化吞吐</a></li><li class="mg-toc-lvl-3"><a href="#实测经验4100-实验总结">实测经验（4100+ 实验总结）</a></li><li class="mg-toc-lvl-2"><a href="#gpu-底层kernelflash-attentionmixed-precision">12 GPU
+底层：Kernel、Flash Attention、Mixed Precision</a></li><li class="mg-toc-lvl-3"><a href="#gpu-体系结构速览nvidia">GPU 体系结构速览（NVIDIA）</a></li><li class="mg-toc-lvl-3"><a href="#kernel-优化的四个核心">Kernel 优化的四个核心</a></li><li class="mg-toc-lvl-3"><a href="#fused-kernel">Fused Kernel</a></li><li class="mg-toc-lvl-3"><a href="#flash-attention-1-2-3">Flash Attention 1 / 2 / 3</a></li><li class="mg-toc-lvl-3"><a href="#mixed-precision-training">Mixed Precision Training</a></li><li class="mg-toc-lvl-2"><a href="#conclusion结语">13 Conclusion（结语）</a></li><li class="mg-toc-lvl-2"><a href="#appendix-a集合通信原语速查">Appendix A：集合通信原语速查</a></li><li class="mg-toc-lvl-2"><a href="#appendix-b典型-llm-训练规模数量级速查">Appendix B：典型 LLM
+训练规模（数量级速查）</a></li><li class="mg-toc-lvl-2"><a href="#appendix-c通信-vs-计算-overlap-的数学判断">Appendix C：通信 vs
+计算 Overlap 的数学判断</a></li><li class="mg-toc-lvl-3"><a href="#dpbaseline">DP（baseline）</a></li><li class="mg-toc-lvl-3"><a href="#zero-3fsdp">ZeRO-3（FSDP）</a></li><li class="mg-toc-lvl-3"><a href="#tp">TP</a></li><li class="mg-toc-lvl-3"><a href="#pp">PP</a></li><li class="mg-toc-lvl-2"><a href="#appendix-d参考资料">Appendix D：参考资料</a></li><li class="mg-toc-lvl-3"><a href="#里程碑论文">里程碑论文</a></li><li class="mg-toc-lvl-3"><a href="#训练框架">训练框架</a></li><li class="mg-toc-lvl-3"><a href="#内部交叉引用">内部交叉引用</a></li><li class="mg-toc-lvl-2"><a href="#阅读建议">阅读建议</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/gpt-oss/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">GPT-OSS（OpenAI 的开源模型）</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/grok-2.5/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">Grok 2.5</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
 
-
-
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
-
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
-    }
-</script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
-    </body>
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script></body>
 </html>

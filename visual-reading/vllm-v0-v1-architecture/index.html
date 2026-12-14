@@ -1,0 +1,470 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 295.22 | §1.1 | 989/3.35 |
+| 327680 | §8.2 | 2*80*8*128*2 |
+| 2.5 | §8.2 | 327680*8192/1024/1024/1024 |
+| 2 | §5.3 | 10-3-5 |
+| 7 | §5.3 | 10-3 |
+| 8 | §5.3 | 10-1-1 |
+| 6 | §5.3 | 8-1-1 |
+| 3.75 | §8.2 | 7.5/200*100 |
+| 7.5 | §8.2 | (16-1)/2 |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-11">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vLLM V0 vs V1 · 三队列状态机到统一 Token 预算</title>
+<meta name="description" content="vLLM V0 到 V1 的架构跃迁：集中式控制器与三队列分相调度，如何被多进程 ZMQ 解耦与统一 Token 预算调度取代；APC 默认开启与 Piecewise CUDA Graph 的工程前提。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.tbl-cap{font-size:12.5px;color:var(--text-soft);margin:0 0 8px;line-height:1.7}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-c1{fill:var(--c1-soft);stroke:var(--c1);stroke-width:1.1}
+.flow .svg-box-c2{fill:var(--c2-soft);stroke:var(--c2);stroke-width:1.1}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11.5px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:10px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.3;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.sched-table{font-size:12.5px}
+.sched-table td,.sched-table th{padding:6px 10px}
+.req-row{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:12.5px}
+.req-name{font-family:"JetBrains Mono",monospace;font-weight:600;width:34px}
+.req-state{font-size:11px;padding:2px 7px;border-radius:20px;border:1px solid var(--border-strong);color:var(--text-soft);white-space:nowrap}
+.req-state.running{border-color:var(--accent);color:var(--accent)}
+.req-state.done{border-color:var(--c3);color:var(--c3)}
+.req-track{flex:1;height:9px;background:var(--bg-soft);border:1px solid var(--border);border-radius:6px;overflow:hidden;min-width:60px}
+.req-track i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}
+.req-meta{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--text-soft);width:96px;text-align:right}
+.alloc-line{font-family:"JetBrains Mono",monospace;font-size:12px;background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin:10px 0;overflow-wrap:anywhere}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .req-meta{width:78px;font-size:10px}
+  .flow .svg-small{font-size:10.5px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">vLLM V0 vs V1</div>
+    <nav>
+      <a href="#problem">问题</a>
+      <a href="#prior">已有方案</a>
+      <a href="#method">核心方法</a>
+      <a href="#budget">预算调度</a>
+      <a href="#arch">架构</a>
+      <a href="#results">效果</a>
+      <a href="#limits">边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>LLM 推理 · vLLM · 2023–2025</span>
+  <h1>vLLM V0 → V1：从三队列状态机到统一 Token 预算</h1>
+  <p class="hero-sub">
+    V0 把调度器和 GPU Worker 放在同一个进程里，三队列分相调度在低并发下工作良好，却在高并发时被 Python 调度与字符串处理拖成 CPU 瓶颈。
+    V1 把系统拆成 API Server 与 EngineCore 两个进程，用 ZMQ 异步通信；调度器退化为一个字典 <code>{req_id: num_tokens}</code>。
+    代价是工程复杂度转移：状态机简化了，但进程间一致性和 DP 串行线成了新的边界。
+  </p>
+  <div class="meta">
+    <span>Kwon et al. (SOSP 2023) · vLLM Team</span>
+    <a href="https://blog.vllm.ai/2025/01/27/v1-alpha-release.html" target="_blank" rel="noopener">V1 发布博客 ↗</a>
+    <a href="https://docs.vllm.ai/en/latest/design/prefix_caching/" target="_blank" rel="noopener">APC 设计文档 ↗</a>
+    <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM 仓库 ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    V0 的调度器是<strong>三队列状态机</strong>：<code>waiting</code> / <code>running</code> / <code>swapped</code>，未开 Chunked Prefill 时单步要么全 Prefill、要么全 Decode。
+    它能跑，但每个 step 都要在 Python 里做一轮队列判定、块校验和 SequenceGroup 生命周期维护，高并发下 CPU 成了新的天花板。
+  </p>
+  <p>
+    V1 的核心不是某个算法，而是<strong>进程拓扑重构</strong>：API Server 负责分词、多模态预处理、反分词和 SSE 推送；EngineCore 只保留调度与执行，两者通过 ZMQ 通信。
+    GPU 算第 <em>t</em> 步时，CPU 已经在处理第 <em>t−1</em> 步的输出和第 <em>t+1</em> 步的输入。
+  </p>
+  <p>
+    调度器同时被<strong>扁平化</strong>：取消 <code>swapped</code> 队列，所有请求都只是待处理 Token 流，每步给定 <code>token_budget</code>，先满足 running 的 Decode，再把剩余预算切片喂给 waiting 的 Prefill。
+    文档给出的例子是 budget=10、三条 Prompt 分别 3/5/12 个 Token，三步内全部汇入 Decode。
+  </p>
+  <p>
+    配套的两块拼图让 V1 能默认开启：<strong>Zero-Overhead APC</strong> 用 O(1) 双向链表把 0% 命中率的额外开销压到 &lt;1%；<strong>Piecewise CUDA Graph</strong> 让 Chunked Prefill 混批也能吃到图捕获。
+    没有这两点，V1 的默认配置就不成立。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§1.1">295<small>FLOPs/Byte</small></div>
+      <div class="k">H100 的 Roofline 拐点：989 TFLOPS / 3.35 TB/s；Decode 必须把 batch 推高才能越过带宽墙</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§6.3.2">&lt;1<small>%</small></div>
+      <div class="k">V1 Zero-Overhead APC 在 0% 命中率下的额外开销，因此 Prefix Caching 得以默认开启</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§8.2">2.5<small>GB</small></div>
+      <div class="k">Llama-3 70B FP16 / 8192 Token 单请求 KV Cache；GQA 8 个 KV Head，不是 64</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>V0 的瓶颈不是 GPU，是每个 step 之间的 CPU 空隙</h2></div>
+  <p class="sec-sub">读完这节你应该知道：为什么 V0 在低并发下没问题，高并发下却先撞 CPU 墙。</p>
+  <p>
+    Prefill 是计算受限的大矩阵乘，Decode 是显存带宽受限的 GEMV：每生成一个 Token，都要把全部权重和 KV Cache 从 HBM 搬一遍。
+    按 Roofline 模型，H100 的拐点在 <code data-src="§1.1">989 / 3.35 ≈ 295 FLOPs/Byte</code>，只有把并发 Batch 推高到数百量级，Decode 才能真正喂饱 Tensor Core。而 Batch 上限由 KV Cache 显存决定。
+  </p>
+  <p>
+    V0 把这件事交给一个<strong>集中式控制器</strong>：CPU 端的 <code>LLMEngine</code> 统管 <code>Scheduler</code> 与 <code>BlockSpaceManager</code>，GPU 端的 <code>Worker</code> 只执行。设计哲学是“只分号、不碰肉”——控制器只生成块号和调度指令单，不直接操作 KV 张量。
+  </p>
+  <p>
+    问题在于，这个控制器还顺带承担了分词、采样后处理、反分词和 HTTP 序列化。所有事情挤在同一个 Python 进程里，受 GIL 限制，每个 step 的 GPU 前向之间都会插入一段 CPU 空隙。
+    小模型、高并发、H100/B200 这类“GPU 太快”的场景下，空隙占比越来越高——GPU 算完一层干等 CPU 发下一条指令。
+  </p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>V0 的三队列与分相调度：正确，但状态机太重</h2></div>
+  <p class="sec-sub">读完这节你应该知道：V0 调度器做了哪四件事，以及为什么这些设计在 V1 被整体移除。</p>
+  <p>
+    V0 的 <code>Scheduler</code> 维护三个 <code>deque</code>：<code>waiting</code>（未 Prefill 或被重算抢占）、<code>running</code>（推理中）、<code>swapped</code>（换出到 CPU）。
+    未开启 Chunked Prefill 时，它严格分相：本步要么全员 Prefill，要么全员 Decode。
+  </p>
+  <p>四个子逻辑决定了它的行为：</p>
+  <ul>
+    <li><strong><code>_passed_delay</code></strong>：用 <code>delay_factor</code> 和 <code>last_prompt_latency</code> 控制 waiting 的调度间隔。太小会不断打断 running 的 ITL，太大则 TTFT 飙升、吞吐下降——一个需要手调的启发式。</li>
+    <li><strong><code>can_allocate</code></strong>：Prefill 准入，返回 <code>OK</code> / <code>LATER</code> / <code>NEVER</code>。超长 Prompt 直接 <code>FINISH_IGNORED</code>。</li>
+    <li><strong><code>can_append_slot</code></strong>：Decode 准入，按“组内集体行动”原则，检查空闲块是否 ≥ 未完成子序列数 <em>n</em>，最坏每条序列要 1 块。</li>
+    <li><strong><code>preempt</code></strong>：从 running 队尾弹出最晚到达的组（LIFO 保护早到请求），按 <code>get_max_num_running_seqs()</code> 分流：多序列走 Swap 换出 CPU，单序列走 Recomputation 插回 waiting 队首。</li>
+  </ul>
+  <p>
+    这些逻辑本身没有错，问题在<strong>维护成本</strong>：三队列状态机、SequenceGroup 与 Sequence 的层级生命周期、Swap 的 CPU 固定内存预留、双分配器同步，全部是 Python 层的开销。
+    V0 后期即便开了 Chunked Prefill，也只是在旧状态机上打补丁。
+  </p>
+</section>
+
+<section class="block" id="method">
+  <div class="sec-head"><span class="sec-num">03</span><h2>V1 做了两件事：把 CPU 挪出核心循环，把调度压成一个字典</h2></div>
+  <p class="sec-sub">读完这节你应该知道：V1 的进程拓扑如何重叠 CPU/GPU，以及统一 Token 预算调度器的规则。</p>
+  <p><strong>第一件事是进程解耦。</strong>V1 拆成两个独立进程，通过 ZMQ IPC 通信：</p>
+  <ul>
+    <li><strong>Process 0（API Server）</strong>：HTTP/gRPC 接入、<code>InputProcessor</code> 分词与多模态预处理、<code>OutputProcessor</code> 流式反分词与 SSE 推送。可多开（<code>--api-server-count</code>），吃满多核。</li>
+    <li><strong>Process 1（EngineCoreProc）</strong>：不碰网络 I/O 和字符串，只保留输入线程、调度器、KV Cache 管理器和 <code>Executor</code>，持续给 GPU 喂任务。</li>
+  </ul>
+  <p>
+    GPU 算第 <em>t</em> 步时，Process 0 同步做第 <em>t−1</em> 步的 Detokenize 和第 <em>t+1</em> 步的 Tokenize。CPU 空隙被压到趋近于零，且不再受单个 GIL 限制。
+  </p>
+  <p><strong>第二件事是调度器扁平化。</strong>V1 只保留 <code>waiting</code> / <code>running</code> 两个队列，取消 <code>swapped</code>，显存不足统一走 Recomputation。每个请求只是一条待处理 Token 流，调度结果是一个字典：</p>
+  <div class="eq">
+    <code>num_scheduled_tokens: dict[req_id, int]</code>
+  </div>
+  <div class="eq-cap">每步给定 <code>token_budget = max_num_batched_tokens</code>；先满足 running 的 Decode（保护 ITL），剩余预算按 FCFS 切片给 waiting 的 Prefill。</div>
+  <p>
+    分相消失了：Prefill 切片和 Decode 可以在同一步混合执行。V0 的 <code>_passed_delay</code> 调参、<code>swapped</code> 换入换出、SequenceGroup 集体行动，在 V1 的核心路径里都不再存在。
+  </p>
+</section>
+
+<section class="block" id="budget">
+  <div class="sec-head"><span class="sec-num">04</span><h2>预算调度的全部规则：先 Decode，再切片，一步一个字典</h2></div>
+  <p class="sec-sub">读完这节你应该能手动推演任意 budget 下三条 Prompt 的调度序列。</p>
+  <p>
+    文档给出的例子是 <code>token_budget = 10</code>，waiting 队列按 FCFS 排着 R1=3、R2=5、R3=12 三条 Prompt。调度器每步只做三件事：
+    给 running 中已完成 Prefill 的请求各 1 个 Decode Token；给 running 中未完成 Prefill 的请求分配剩余预算；再把剩下的预算按 FCFS 切片给 waiting 的新请求。
+    同一步内 Prefill 完成后不继续 Decode。
+  </p>
+  <div class="sim">
+    <div class="sim-top">
+      <div class="rule-btn active" data-budget="10">budget = 10</div>
+      <div class="rule-btn" data-budget="8">budget = 8</div>
+      <div class="rule-btn" data-budget="16">budget = 16</div>
+    </div>
+    <div class="controls">
+      <div class="ctrl">
+        <label for="budgetRange">token_budget</label>
+        <input type="range" id="budgetRange" min="4" max="20" step="1" value="10">
+        <span class="mono" id="budgetVal">10</span>
+      </div>
+      <div class="actions">
+        <button class="act primary" id="stepBtn">下一步</button>
+        <button class="act ghost" id="resetBtn">重置</button>
+      </div>
+    </div>
+    <div id="reqList"></div>
+    <div class="alloc-line" id="allocLine">Step 0：尚未调度</div>
+    <div id="history"></div>
+    <p class="sim-note">
+      模拟规则按 §5.3 的文字描述实现：running 的 Decode 优先，其次 running 的 Prefill 续算，最后 waiting 的 Prefill 切片。
+      覆盖「同一步内 Prefill 完成即停」；未覆盖真实引擎中的序列数上限、块空间校验与抢占——这是一个<strong>简化模拟</strong>。
+    </p>
+    <details class="handcalc">
+      <summary>手算两组参数</summary>
+      <div class="details-body">
+        <p><strong>budget = 10：</strong>Step 0 依次纳入 R1 的 3、R2 的 5，剩余 <code data-src="§5.3">10 − 3 − 5 = 2</code>，R3 切片 2。分配 <code>{R1:3, R2:5, R3:2}</code>。Step 1：R1/R2 各 1 个 Decode，剩余 <code data-src="§5.3">10 − 1 − 1 = 8</code> 全部给 R3（推进到 10/12）。Step 2：R1/R2 各 1，R3 吃掉最后 2 个 Prompt Token，Step 3 全员 Decode。</p>
+        <p><strong>budget = 8：</strong>Step 0 纳入 R1 的 3、R2 的 5，预算耗尽，R3 留在 waiting。Step 1：R1/R2 各 1 个 Decode，剩余 <code data-src="§5.3">8 − 1 − 1 = 6</code> 给 R3（推进到 6/12）。Step 2：R1/R2 各 1，R3 再吃 6 个完成 Prefill。Step 3 全员 Decode。</p>
+        <p>两条推演与页面模拟器在相同参数下的输出逐位一致。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="block" id="arch">
+  <div class="sec-head"><span class="sec-num">05</span><h2>架构差异落在一张图上：串行单进程 vs 双进程异步流水线</h2></div>
+  <p class="sec-sub">读完这节你应该能画出 V0 与 V1 的进程拓扑，并指出 V1 把哪段 CPU 工作挪出了核心循环。</p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 430" width="100%" role="img" aria-label="vLLM V0 与 V1 架构对比">
+      <rect class="svg-panel" x="10" y="10" width="425" height="410" rx="12"/>
+      <rect class="svg-panel" x="465" y="10" width="425" height="410" rx="12"/>
+      <text class="svg-title" x="222" y="38" text-anchor="middle">V0：单进程 + 集中式控制器</text>
+      <text class="svg-title" x="677" y="38" text-anchor="middle">V1：双进程 + ZMQ 异步解耦</text>
+
+      <rect class="svg-box" x="55" y="60" width="335" height="62" rx="8"/>
+      <text class="svg-label" x="222" y="82" text-anchor="middle">LLMEngine（单进程）</text>
+      <text class="svg-small" x="222" y="101" text-anchor="middle">Tokenize · Schedule · Sample · Detokenize · HTTP</text>
+      <text class="svg-small" x="222" y="115" text-anchor="middle">全部串行，受 Python GIL 限制</text>
+
+      <rect class="svg-box-c1" x="55" y="145" width="335" height="72" rx="8"/>
+      <text class="svg-label" x="222" y="168" text-anchor="middle">CPU：Scheduler + BlockSpaceManager</text>
+      <text class="svg-mono" x="222" y="188" text-anchor="middle">waiting / running / swapped</text>
+      <text class="svg-small" x="222" y="205" text-anchor="middle">三队列 · 分相 · _passed_delay · Swap/Recompute</text>
+
+      <path class="svg-arrow" d="M222 217 L222 247"/>
+      <path class="svg-arrow-head" d="M222 253 L217 244 L227 244 Z"/>
+
+      <rect class="svg-box-c2" x="55" y="255" width="335" height="70" rx="8"/>
+      <text class="svg-label" x="222" y="278" text-anchor="middle">GPU：Worker × N</text>
+      <text class="svg-small" x="222" y="297" text-anchor="middle">CacheEngine（Swap / CoW）+ model forward</text>
+      <text class="svg-small" x="222" y="313" text-anchor="middle">每个 step 之间等待 CPU 发指令</text>
+
+      <rect class="svg-box" x="510" y="60" width="335" height="70" rx="8"/>
+      <text class="svg-label" x="677" y="83" text-anchor="middle">Process 0：API Server</text>
+      <text class="svg-small" x="677" y="102" text-anchor="middle">InputProcessor（分词/多模态）</text>
+      <text class="svg-small" x="677" y="118" text-anchor="middle">OutputProcessor（反分词/SSE）</text>
+
+      <path class="svg-arrow" d="M600 130 L600 160"/>
+      <path class="svg-arrow-head" d="M600 166 L595 157 L605 157 Z"/>
+      <path class="svg-arrow" d="M754 160 L754 130"/>
+      <path class="svg-arrow-head" d="M754 124 L749 133 L759 133 Z"/>
+      <text class="svg-mono" x="677" y="150" text-anchor="middle">ZMQ IPC</text>
+
+      <rect class="svg-box-accent" x="510" y="170" width="335" height="70" rx="8"/>
+      <text class="svg-label" x="677" y="193" text-anchor="middle">Process 1：EngineCore</text>
+      <text class="svg-mono" x="677" y="212" text-anchor="middle">waiting / running · token_budget</text>
+      <text class="svg-small" x="677" y="229" text-anchor="middle">Scheduler + Executor，不碰字符串</text>
+
+      <path class="svg-arrow" d="M677 240 L677 270"/>
+      <path class="svg-arrow-head" d="M677 276 L672 267 L682 267 Z"/>
+
+      <rect class="svg-box-c2" x="510" y="278" width="335" height="70" rx="8"/>
+      <text class="svg-label" x="677" y="301" text-anchor="middle">GPU：Worker × N</text>
+      <text class="svg-small" x="677" y="320" text-anchor="middle">Piecewise CUDA Graph + 动态 Attention</text>
+      <text class="svg-small" x="677" y="336" text-anchor="middle">GPU 算第 t 步时 CPU 已在处理 t−1 / t+1</text>
+
+      <text class="svg-small" x="222" y="365" text-anchor="middle">CPU 与 GPU 交替等待，空隙随并发放大</text>
+      <text class="svg-small" x="677" y="365" text-anchor="middle">CPU 与 GPU 全重叠，GIL 不再是全局瓶颈</text>
+      <text class="svg-mono" x="222" y="393" text-anchor="middle">抢占：Swap（多序列） / Recomputation（单序列）</text>
+      <text class="svg-mono" x="677" y="393" text-anchor="middle">抢占：统一 Recomputation，无 swapped 队列</text>
+    </svg>
+    <figcaption>图 1：V0 与 V1 的进程拓扑对比。左图的三队列状态机在 V1 中被扁平化为单字典调度；右图的关键变化是把分词/反分词挪出 EngineCore。</figcaption>
+  </figure>
+</section>
+
+<section class="block" id="results">
+  <div class="sec-head"><span class="sec-num">06</span><h2>V1 不是“更快的 V0”，而是把默认配置整体换了一套</h2></div>
+  <p class="sec-sub">读完这节你应该知道：哪些能力在 V1 从“可选”变成了“默认”，以及它们之间的依赖关系。</p>
+  <p class="tbl-cap">表 1：vLLM V0 与 V1 核心架构差异（§8.1）。</p>
+  <div class="tbl-scroll">
+    <table>
+      <thead>
+        <tr><th>核心维度</th><th>V0（经典历史架构）</th><th>V1（现代默认生产架构）</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>进程模型</td><td>单进程/同步耦合，受 GIL 与 CPU 阻塞</td><td>API Server 与 EngineCore 经 ZMQ 解耦，CPU-GPU 全重叠</td></tr>
+        <tr><td>调度队列</td><td>waiting / running / swapped 三队列，默认分相</td><td>waiting / running，单步 <code>{req_id: num_tokens}</code>，Decode 优先</td></tr>
+        <tr><td>Chunked Prefill</td><td>后期可选（<code>--enable-chunked-prefill</code>），与多特性互斥</td><td>原生集成、默认开启，协同 APC 与 CUDA Graph</td></tr>
+        <tr><td>Prefix Caching</td><td>CPU 维护开销大，0% 命中率有明显倒退，默认关闭</td><td>O(1) 双向链表 + 链式增量满块哈希，0% 命中损耗 &lt;1%，默认开启</td></tr>
+        <tr><td>抢占恢复</td><td>Swap 与 Recomputation 并存，多序列常走 Swap</td><td>统一 Recomputation，移除 swapped 队列</td></tr>
+        <tr><td>CUDA Graph</td><td>静态全图，仅纯 Decode；遇 Chunked Prefill 退回 Eager</td><td>Piecewise CUDA Graph：稠密层走图，Attention 动态派发</td></tr>
+        <tr><td>数据抽象</td><td>SequenceGroup / Sequence 层级，为 Beam Search 强绑定</td><td>扁平化 Request，Beam Search 剥离到引擎外围</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    这张表的关键不是逐行比较，而是<strong>依赖链</strong>：没有 Zero-Overhead APC，默认开启 Prefix Caching 就是负收益；没有 Piecewise CUDA Graph，默认开启 Chunked Prefill 就会丢掉图捕获。
+    V1 能把这些开关全部翻成默认，是因为底层分别解决了它们的开销问题。
+  </p>
+  <p>
+    另一个容易被忽略的变化是<strong>数据抽象</strong>：V0 的 SequenceGroup 是为 Parallel Sampling 和 Beam Search 设计的，但绝大多数线上请求只有单输出。
+    V1 把 Beam Search 剥离到外围，核心路径只处理扁平的 Request，这是调度器能被压成字典的结构性前提。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>V1 的边界：状态机简化了，但约束没有消失</h2></div>
+  <p class="sec-sub">读完这节你应该知道：什么情况下 V1 的默认策略反而会吃亏。</p>
+  <ul>
+    <li><strong>Recomputation 不是免费的。</strong>它用 GPU 算力换 PCIe 带宽，前提是 Prefill 重算比 KV 换出更快。若前缀缓存命中率低、序列又很长，重算成本会显著上升。</li>
+    <li><strong>token_budget 是硬约束。</strong>调大它降低 TTFT，但每步混入的计算变重，并发 Decode 的 ITL 毛刺变大；调小则 ITL 平稳但超长 Prompt 的 TTFT 升高。文档给出的常见甜点区间是 2048–8192，仍需按 SLA 压测。</li>
+    <li><strong>每个 DP rank 仍是一条串行调度线。</strong>V1 的 EngineCore 解耦解决的是 CPU 与 GPU 之间的等待，不改变单个 DP rank 内调度的串行本质；跨 rank 的负载均衡仍是外部问题。</li>
+    <li><strong>PD 分离不是默认解。</strong>它把瓶颈从单机算存干扰转移到跨节点 KV 传输；极短 Prompt 或小规模部署下，传输开销可能抵消收益。</li>
+  </ul>
+  <p>
+    换句话说，V1 把“调参正确才快”的系统，变成了“默认配置就快、但边界更清晰”的系统。理解这些边界，比记住哪一代更快更重要。
+  </p>
+</section>
+
+<footer>
+  <div>vLLM V0 vs V1：从三队列状态机到统一 Token 预算</div>
+  <div class="src">
+    来源：飞书技术文档《vLLM高效推理全链路揭秘》（2026-11-25）· §1–§8<br>
+    延伸：<a href="https://blog.vllm.ai/2025/01/27/v1-alpha-release.html">vLLM V1 发布博客</a> ·
+    <a href="https://docs.vllm.ai/en/latest/design/prefix_caching/">APC 设计文档</a> ·
+    <a href="https://arxiv.org/abs/2309.06180">PagedAttention (SOSP 2023)</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var REQS = [
+    { id: 'R1', total: 3 },
+    { id: 'R2', total: 5 },
+    { id: 'R3', total: 12 }
+  ];
+  var state = null;
+  var step = 0;
+  var history = [];
+
+  var range = document.getElementById('budgetRange');
+  var budgetVal = document.getElementById('budgetVal');
+  var stepBtn = document.getElementById('stepBtn');
+  var resetBtn = document.getElementById('resetBtn');
+  var reqList = document.getElementById('reqList');
+  var allocLine = document.getElementById('allocLine');
+  var histEl = document.getElementById('history');
+  if (!range || !stepBtn || !resetBtn || !reqList || !allocLine || !histEl) return;
+
+  function reset() {
+    state = REQS.map(function (r) {
+      return { id: r.id, total: r.total, prefill: 0, decoded: 0, running: false, done: false };
+    });
+    step = 0;
+    history = [];
+    render();
+  }
+
+  function scheduleOnce(budget) {
+    var left = budget;
+    var alloc = {};
+    // 1. running 且 Prefill 完成：Decode 优先
+    state.forEach(function (r) {
+      if (r.running && r.prefill >= r.total && !r.done && left > 0) {
+        alloc[r.id] = (alloc[r.id] || 0) + 1;
+        r.decoded += 1;
+        left -= 1;
+      }
+    });
+    // 2. running 且 Prefill 未完成：续算
+    state.forEach(function (r) {
+      if (r.running && r.prefill < r.total && left > 0) {
+        var take = Math.min(r.total - r.prefill, left);
+        alloc[r.id] = (alloc[r.id] || 0) + take;
+        r.prefill += take;
+        left -= take;
+      }
+    });
+    // 3. waiting：FCFS 切片
+    state.forEach(function (r) {
+      if (!r.running && left > 0) {
+        var take = Math.min(r.total - r.prefill, left);
+        if (take > 0) {
+          alloc[r.id] = (alloc[r.id] || 0) + take;
+          r.prefill += take;
+          r.running = true;
+          left -= take;
+        }
+      }
+    });
+    return alloc;
+  }
+
+  function stepOnce() {
+    var budget = parseInt(range.value, 10) || 10;
+    var alloc = scheduleOnce(budget);
+    step += 1;
+    var parts = state.map(function (r) {
+      return r.id + ':' + (alloc[r.id] || 0);
+    }).join(', ');
+    history.push('Step ' + (step - 1) + ' → {' + parts + '}');
+    render(alloc);
+  }
+
+  function render(lastAlloc) {
+    reqList.innerHTML = '';
+    state.forEach(function (r) {
+      var row = document.createElement('div');
+      row.className = 'req-row';
+      var pct = r.total ? Math.round(r.prefill / r.total * 100) : 0;
+      var label = r.prefill >= r.total ? (r.decoded > 0 ? 'decode' : 'prefilled') : (r.running ? 'prefill' : 'waiting');
+      row.innerHTML =
+        '<span class="req-name">' + r.id + '</span>' +
+        '<span class="req-state' + (r.running ? ' running' : '') + '">' + label + '</span>' +
+        '<span class="req-track"><i style="width:' + pct + '%"></i></span>' +
+        '<span class="req-meta">' + r.prefill + '/' + r.total + ' · out ' + r.decoded + '</span>';
+      reqList.appendChild(row);
+    });
+    if (lastAlloc) {
+      var pairs = Object.keys(lastAlloc).map(function (k) {
+        return k + ': ' + lastAlloc[k];
+      });
+      allocLine.textContent = 'Step ' + (step - 1) + ' 分配 → {' + pairs.join(', ') + '}';
+    } else {
+      allocLine.textContent = 'Step 0：尚未调度';
+    }
+    histEl.innerHTML = history.map(function (h) {
+      return '<div class="sim-note mono">' + h + '</div>';
+    }).join('');
+  }
+
+  range.addEventListener('input', function () {
+    budgetVal.textContent = range.value;
+    reset();
+  });
+  stepBtn.addEventListener('click', stepOnce);
+  resetBtn.addEventListener('click', reset);
+
+  var presetBtns = document.querySelectorAll('.rule-btn[data-budget]');
+  presetBtns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      presetBtns.forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      range.value = b.getAttribute('data-budget');
+      budgetVal.textContent = range.value;
+      reset();
+    });
+  });
+
+  reset();
+})();
+</script>
+</body>
+</html>

@@ -1,259 +1,123 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content="MOPD：Multi-Teacher On-Policy Distillation [!info] TL;DR 核心问题：经领域 RL 训练后的 LLM 在单领域很强，但如何把多个领域（Math / Code / IF / SWE）专家融合成一个统一模型？ 核心方法：Multi-Teacher On-Policy Distillation —— 三阶段流水线（General SFT → 各领域 RL 并行得 teacher → 多 teacher 蒸馏）。学生自己 rollout（on-policy），每个 prompt 路由到对应 domain teacher，teacher prefill 给 per-token log-prob，用 reverse KL 让学生模仿。 关键结果：在 Qwen3-30B-A3B 上 normalized score 0.937（vs RL Teacher 1.000、Mix-RL 0.882、Cascade RL 0.775、Param-Merge 0.328–0.857）。跨 domain 极差仅 0.044，最均匀。已在 MiMo-V2-Flash (309B) 生产训练中部署。\n">
-<title>MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="MOPD：Multi-Teacher On-Policy Distillation TL;DR 核心问题：经领域 RL 训练后的 LLM 在单领域很强，但如何把多个领域（Math / Code / IF / SWE）专家融合成一个统一模型？ 核心方法：Multi-Teacher On-Policy …">
+  <title>MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/mopdmulti-teacher-on-policy-distillation-for-capability-integration-in-llm-post-training/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training">
+  <meta property="og:description" content="MOPD：Multi-Teacher On-Policy Distillation TL;DR 核心问题：经领域 RL 训练后的 LLM 在单领域很强，但如何把多个领域（Math / Code / IF / SWE）专家融合成一个统一模型？ 核心方法：Multi-Teacher On-Policy …">
+  <meta property="og:url" content="https://blog.vllbc.top/mopdmulti-teacher-on-policy-distillation-for-capability-integration-in-llm-post-training/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training">
+  <meta name="twitter:description" content="MOPD：Multi-Teacher On-Policy Distillation TL;DR 核心问题：经领域 RL 训练后的 LLM 在单领域很强，但如何把多个领域（Math / Code / IF / SWE）专家融合成一个统一模型？ 核心方法：Multi-Teacher On-Policy …">
 
-<link rel="canonical" href="https://blog.vllbc.top/mopdmulti-teacher-on-policy-distillation-for-capability-integration-in-llm-post-training/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training">
-<meta property='og:description' content="MOPD：Multi-Teacher On-Policy Distillation [!info] TL;DR 核心问题：经领域 RL 训练后的 LLM 在单领域很强，但如何把多个领域（Math / Code / IF / SWE）专家融合成一个统一模型？ 核心方法：Multi-Teacher On-Policy Distillation —— 三阶段流水线（General SFT → 各领域 RL 并行得 teacher → 多 teacher 蒸馏）。学生自己 rollout（on-policy），每个 prompt 路由到对应 domain teacher，teacher prefill 给 per-token log-prob，用 reverse KL 让学生模仿。 关键结果：在 Qwen3-30B-A3B 上 normalized score 0.937（vs RL Teacher 1.000、Mix-RL 0.882、Cascade RL 0.775、Param-Merge 0.328–0.857）。跨 domain 极差仅 0.044，最均匀。已在 MiMo-V2-Flash (309B) 生产训练中部署。\n">
-<meta property='og:url' content='https://blog.vllbc.top/mopdmulti-teacher-on-policy-distillation-for-capability-integration-in-llm-post-training/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='Reading' /><meta property='article:tag' content='LLM-RL' /><meta property='article:tag' content='distillation' /><meta property='article:tag' content='multi-teacher' /><meta property='article:tag' content='post-training' /><meta property='article:published_time' content='2026-07-29T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-07-29T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training">
-<meta name="twitter:description" content="MOPD：Multi-Teacher On-Policy Distillation [!info] TL;DR 核心问题：经领域 RL 训练后的 LLM 在单领域很强，但如何把多个领域（Math / Code / IF / SWE）专家融合成一个统一模型？ 核心方法：Multi-Teacher On-Policy Distillation —— 三阶段流水线（General SFT → 各领域 RL 并行得 teacher → 多 teacher 蒸馏）。学生自己 rollout（on-policy），每个 prompt 路由到对应 domain teacher，teacher prefill 给 per-token log-prob，用 reverse KL 让学生模仿。 关键结果：在 Qwen3-30B-A3B 上 normalized score 0.937（vs RL Teacher 1.000、Mix-RL 0.882、Cascade RL 0.775、Param-Merge 0.328–0.857）。跨 domain 极差仅 0.044，最均匀。已在 MiMo-V2-Flash (309B) 生产训练中部署。\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/llm-rl/" style="background-color: hsl(161, 60%, 84%); color: hsl(161, 60%, 15%);">
-                LLM-RL
-            </a>
-        
-            
-            
-            
-            <a href="/categories/reading/" style="background-color: hsl(171, 60%, 84%); color: hsl(171, 60%, 15%);">
-                Reading
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/mopdmulti-teacher-on-policy-distillation-for-capability-integration-in-llm-post-training/">MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2026-07-29T00:00:00Z'>2026-07-29</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 6 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <h1 id="mopdmulti-teacher-on-policy-distillation">MOPD：Multi-Teacher
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--accent"></i>强化学习后训练
+        </span><span class="mg-sep">·</span>
+          <time datetime="2026-07-29">2026.07.29</time><span class="mg-sep">·</span>
+          <a class="mg-meta-link" href="https://arxiv.org/abs/2606.30406" target="_blank" rel="noopener">原文 ↗</a></div><h1 class="mg-article-head__title" id="mg-article-title">MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training</h1><div class="mg-vr-strip">
+        <span>本篇配有单页交互式精读：<strong>MOPD</strong></span>
+        <a href="/visual-reading/mopdmulti-teacher-on-policy-distillation-for-capability-integration-in-llm-post-training/">打开交互精读 →</a>
+      </div></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <h1 id="mopdmulti-teacher-on-policy-distillation">MOPD：Multi-Teacher
 On-Policy Distillation</h1>
-<blockquote>
-<p>[!info] TL;DR <strong>核心问题</strong>：经领域 RL 训练后的 LLM
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+TL;DR
+</div><div class="mg-callout__body">
+<p><strong>核心问题</strong>：经领域 RL 训练后的 LLM
 在单领域很强，但如何把多个领域（Math / Code / IF /
-SWE）专家融合成一个统一模型？ <strong>核心方法</strong>：Multi-Teacher
-On-Policy Distillation —— 三阶段流水线（General SFT → 各领域 RL 并行得
-teacher → 多 teacher 蒸馏）。学生<strong>自己
-rollout</strong>（on-policy），每个 prompt <strong>路由到对应 domain
-teacher</strong>，teacher prefill 给 per-token log-prob，用
-<strong>reverse KL</strong> 让学生模仿。 <strong>关键结果</strong>：在
-Qwen3-30B-A3B 上 normalized score <strong>0.937</strong>（vs RL Teacher
-1.000、Mix-RL 0.882、Cascade RL 0.775、Param-Merge 0.328–0.857）。跨
-domain 极差仅 0.044，最均匀。已在 <strong>MiMo-V2-Flash (309B)</strong>
-生产训练中部署。</p>
-</blockquote>
+SWE）专家融合成一个统一模型？<br />
+<strong>核心方法</strong>：Multi-Teacher On-Policy Distillation ——
+三阶段流水线（General SFT → 各领域 RL 并行得 teacher → 多 teacher
+蒸馏）。学生<strong>自己 rollout</strong>（on-policy），每个 prompt
+<strong>路由到对应 domain teacher</strong>，teacher prefill 给 per-token
+log-prob，用 <strong>reverse KL</strong> 让学生模仿。<br />
+<strong>关键结果</strong>：在 Qwen3-30B-A3B 上 normalized score
+<strong>0.937</strong>（vs RL Teacher 1.000、Mix-RL 0.882、Cascade RL
+0.775、Param-Merge 0.328–0.857）。跨 domain 极差仅 0.044，最均匀。已在
+<strong>MiMo-V2-Flash (309B)</strong> 生产训练中部署。</p>
+</div></aside>
 <h2 id="阅读地图">阅读地图</h2>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />§1
@@ -275,17 +139,19 @@ domain 极差仅 0.044，最均匀。已在 <strong>MiMo-V2-Flash (309B)</strong
 <p>经领域 RL 训练后的 LLM
 在单领域很强（math、code、instruction-following、SWE 各自
 SOTA），但<strong>如何把多个领域的能力合并到一个模型里</strong>，仍然是开放的工业难题。论文一针见血地指出：</p>
-<blockquote>
-<p>[!quote] 论文核心论点 Existing paradigms trade off learning
-efficiency, peak capability, and stability. &gt;
-现有方法在<strong>学习效率 / 峰值能力 /
-训练稳定性</strong>三者间做取舍，没有兼顾的方案。</p>
-</blockquote>
+<aside class="mg-callout mg-callout--quote"><div class="mg-callout__head">
+论文核心论点
+</div><div class="mg-callout__body">
+<p>Existing paradigms trade off learning efficiency, peak capability,
+and stability.<br />
+<span class="mg-callout__subquote">现有方法在<strong>学习效率 / 峰值能力
+/ 训练稳定性</strong>三者间做取舍，没有兼顾的方案。</span></p>
+</div></aside>
 <p>背后的具体矛盾：领域 RL 让模型在某个 domain 走得很远，但<strong>跨
 domain 的优化信号会互相干扰</strong>——简单的”把数据混起来继续 RL”会引发
 see-saw effect，某个能力涨了、另一个能力就掉。</p>
 <h2 id="四种已有范式为什么不够">§2 四种已有范式为什么不够？</h2>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 28%" />
 <col style="width: 28%" />
@@ -322,13 +188,14 @@ effect</strong>（顾此失彼）</td>
 <td>训练不稳定，<strong>通常达不到任一 teacher 的水平</strong></td>
 </tr>
 </tbody>
-</table></div>
-<blockquote>
-<p>[!warning] 一个具体的失败数字 在 Qwen3-30B-A3B
-上，<strong>Param-Merge（简单平均）的 normalized score 仅
-0.328</strong>，远低于任一 teacher（= 1.0）。即使改进为 Task
+</table>
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+一个具体的失败数字
+</div><div class="mg-callout__body">
+<p>在 Qwen3-30B-A3B 上，<strong>Param-Merge（简单平均）的 normalized
+score 仅 0.328</strong>，远低于任一 teacher（= 1.0）。即使改进为 Task
 Arithmetic，也只能到 0.857，仍有 0.143 的 headroom 吃不到。</p>
-</blockquote>
+</div></aside>
 <p>四种方案覆盖了”数据视角 / 时序视角 / 监督视角 /
 参数视角”，但都没做到让一个模型在多 domain 上<strong>同时逼近各自的
 teacher</strong>。</p>
@@ -344,20 +211,29 @@ teacher</strong>。</p>
     T3 --&gt; C
     T4 --&gt; C
     C --&gt; D[&quot;统一 Student&lt;br/&gt;多能力模型&quot;]</code></pre>
-<p><strong>关键设计</strong>： - <strong>Stage 1 通用
-SFT</strong>：得到一个共享起点，让后续各 domain RL 不至于完全分叉 -
-<strong>Stage 2 各 domain RL 并行</strong>：recipe 解耦、风险隔离（一个
-domain 训崩不影响其他） - <strong>Stage 3 on-policy 蒸馏</strong>： -
-<strong>学生自己 rollout</strong>（不是用 teacher 的 rollout）→ 没有
-exposure bias - 每个 prompt <strong>路由到对应 domain teacher</strong> →
-teacher 用 prefill 给 per-token log-prob - 训练目标 = <strong>reverse
-KL</strong>（学生分布向 teacher 看齐）</p>
-<blockquote>
-<p>[!note] 为什么 routing + on-policy 重要 routing
-保证<strong>信号归属明确</strong>（math prompt 的 loss 只来自 math
-teacher，不被 code teacher 干扰）；on-policy
+<p><strong>关键设计</strong>：</p>
+<ul>
+<li><strong>Stage 1 通用 SFT</strong>：得到一个共享起点，让后续各 domain
+RL 不至于完全分叉</li>
+<li><strong>Stage 2 各 domain RL 并行</strong>：recipe
+解耦、风险隔离（一个 domain 训崩不影响其他）</li>
+<li><strong>Stage 3 on-policy 蒸馏</strong>：
+<ul>
+<li><strong>学生自己 rollout</strong>（不是用 teacher 的 rollout）→ 没有
+exposure bias</li>
+<li>每个 prompt <strong>路由到对应 domain teacher</strong> → teacher 用
+prefill 给 per-token log-prob</li>
+<li>训练目标 = <strong>reverse KL</strong>（学生分布向 teacher
+看齐）</li>
+</ul></li>
+</ul>
+<aside class="mg-callout mg-callout--note"><div class="mg-callout__head">
+为什么 routing + on-policy 重要
+</div><div class="mg-callout__body">
+<p>routing 保证<strong>信号归属明确</strong>（math prompt 的 loss 只来自
+math teacher，不被 code teacher 干扰）；on-policy
 保证<strong>分布匹配</strong>（学生在训练时探索的路径就是推理时会走的路径）。</p>
-</blockquote>
+</div></aside>
 <h2 id="反向-kl-的两种实现">§4 反向 KL 的两种实现</h2>
 <h3 id="通用-reverse-kl-形式">4.1 通用 reverse-KL 形式</h3>
 <p><span
@@ -368,28 +244,36 @@ KL（teacher 在 teacher 分布下的期望，mode-covering）相反——revers
 <strong>mode-seeking</strong>，鼓励 student “<strong>敢于走 teacher
 走过的路径</strong>”，但不支持 student 探索 teacher 之外的路。</p>
 <h3 id="两种等价实现">4.2 两种等价实现</h3>
-<blockquote>
-<p>[!example]+ 两种 loss 形式（折叠查看完整推导）</p>
+<details class="mg-callout mg-callout--example" open><summary class="mg-callout__head">
+两种 loss 形式（折叠查看完整推导）
+</summary><div class="mg-callout__body">
 <p><strong>Policy-Gradient 形式</strong> (Eq. 4) —— 需要完整 teacher
-分布 <span
+分布<br />
+<span
 class="math display">\[\hat{A}^{\mathrm{clip}}_{\mathrm{MOPD},t}=\mathrm{clip}\big(\log\pi_{\phi_{d}}(y_t)-\log\pi_{\theta}(y_t),\,
--A_{\max},\, +A_{\max}\big)\]</span> <span
+-A_{\max},\, +A_{\max}\big)\]</span><br />
+<span
 class="math display">\[\mathcal{L}^{\mathrm{PG}}_{\mathrm{MOPD}}(\theta)=-\mathbb{E}_{x,y}\Big[\tfrac{1}{|y|}\sum_{t}\hat{A}^{\mathrm{clip}}_{\mathrm{MOPD},t}\log\pi_{\theta}(y_t)\Big]\]</span></p>
-<p><strong>Top-K 形式</strong> (Eq. 5) —— 只用 teacher 的 top-k token
+<p><strong>Top-K 形式</strong> (Eq. 5) —— 只用 teacher 的 top-k
+token<br />
 <span
 class="math display">\[\mathcal{L}^{\mathrm{TopK}}_{\mathrm{MOPD}}(\theta)=\mathbb{E}_{x,y}\Big[\tfrac{1}{|y|}\sum_{t}\sum_{v\in\mathcal{T}^{d}_{t}}\big[\pi_{\theta}(v)\log\tfrac{\pi_{\theta}(v)}{\pi_{\phi_{d}}(v)}-\pi_{\theta}(v)+\pi_{\phi_{d}}(v)\big]\Big]\]</span></p>
-<p><strong>核心区别</strong>： - PG 形式需要完整 <span
-class="math inline">\(\pi_{\phi_d}(\cdot)\)</span> 分布（显存开销大） -
-Top-K 形式只用 teacher 的 top-k token（<span
+<p><strong>核心区别</strong>：</p>
+<ul>
+<li>PG 形式需要完整 <span
+class="math inline">\(\pi_{\phi_d}(\cdot)\)</span>
+分布（显存开销大）</li>
+<li>Top-K 形式只用 teacher 的 top-k token（<span
 class="math inline">\(\mathcal{T}^d_t\)</span>），加
 <strong>bias-correction 项</strong> <span
 class="math inline">\(\pi_{\phi_d}(v) - \pi_\theta(v)\)</span> 保证
 <span class="math inline">\(\pi_\theta = \pi_{\phi_d}\)</span> 时 loss
-最小——显存友好 - 同源 teacher 下两者差距很小（PG 0.937 vs Top-K
-0.909）</p>
-</blockquote>
+最小——显存友好</li>
+<li>同源 teacher 下两者差距很小（PG 0.937 vs Top-K 0.909）</li>
+</ul>
+</div></details>
 <h2 id="关键实验结果qwen3-30b-a3b">§5 关键实验结果（Qwen3-30B-A3B）</h2>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>方法</th>
@@ -442,7 +326,7 @@ class="math inline">\(\pi_{\phi_d}(v) - \pi_\theta(v)\)</span> 保证
 <td><strong>headroom 吃得最多</strong></td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p><strong>统一性（uniform profile）</strong>：MOPD 跨 Math / IF / SWE
 三个 domain 分数极差仅 <strong>0.044</strong>，而 Cascade RL 极差达
 0.41——MOPD 是<strong>唯一跨 domain 均匀</strong>的方案。</p>
@@ -452,24 +336,33 @@ class="math inline">\(\pi_{\phi_d}(v) - \pi_\theta(v)\)</span> 保证
 上，MOPD 在 Math / Code / IF / SWE / Tool Use 大多数 benchmark
 上<strong>持平或超过</strong> teacher。</p>
 <h2 id="关键发现论文核心-insight">§6 关键发现（论文核心 insight）</h2>
-<blockquote>
-<p>[!tip] 关键发现 &amp; 工程优势 <strong>三大 insight</strong>： 1.
-<strong>必须 same-origin teacher</strong>：把 Math teacher 换成
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+关键发现 &amp; 工程优势
+</div><div class="mg-callout__body">
+<p><strong>三大 insight</strong>：</p>
+<ol type="1">
+<li><strong>必须 same-origin teacher</strong>：把 Math teacher 换成
 Qwen3-235B-A22B（5× 初始 KL：0.19 vs 同源
 0.04），训练<strong>渐进退化</strong>，Top-K
 形式甚至<strong>灾难性发散</strong>。多 teacher 蒸馏对 teacher-student
-的”亲缘关系”非常敏感。 2. <strong>PG vs Top-K 同源 teacher
-下差距很小</strong>：Norm. score 0.937 vs 0.909（4.8
-个百分点）。显存允许时优先 PG；Top-K 是省 memory 的等价替代。 3.
-<strong>多轮迭代持续提升</strong>：Iter-2 normalized 到
+的”亲缘关系”非常敏感。</li>
+<li><strong>PG vs Top-K 同源 teacher 下差距很小</strong>：Norm. score
+0.937 vs 0.909（4.8 个百分点）。显存允许时优先 PG；Top-K 是省 memory
+的等价替代。</li>
+<li><strong>多轮迭代持续提升</strong>：Iter-2 normalized 到
 <strong>0.986</strong>（比 Iter-1 +0.049），说明学生作为新一轮 teacher
-还能继续压榨性能。</p>
-<p><strong>论文没说但值得注意的工程优势</strong>： - <strong>Dense
-per-token supervision</strong> → 低方差、高样本效率（解释了 5× sample
-saving） - <strong>Recipe 解耦</strong> → Stage 2 各 domain
-独立，故障不会污染其他 domain - <strong>可直接 deploy
-到生产训练</strong> → MiMo-V2-Flash 309B 已经在用</p>
-</blockquote>
+还能继续压榨性能。</li>
+</ol>
+<p><strong>论文没说但值得注意的工程优势</strong>：</p>
+<ul>
+<li><strong>Dense per-token supervision</strong> →
+低方差、高样本效率（解释了 5× sample saving）</li>
+<li><strong>Recipe 解耦</strong> → Stage 2 各 domain
+独立，故障不会污染其他 domain</li>
+<li><strong>可直接 deploy 到生产训练</strong> → MiMo-V2-Flash 309B
+已经在用</li>
+</ul>
+</div></aside>
 <hr />
 <h2 id="我的批注">我的批注</h2>
 <ul>
@@ -525,192 +418,150 @@ Zhifang Sui, Fuli Luo</li>
 <li>单位：Xiaomi MiMo 团队 + 清华大学</li>
 </ul>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/reading/">Reading</a>
-        
-            <a href="/tags/llm-rl/">LLM-RL</a>
-        
-            <a href="/tags/distillation/">Distillation</a>
-        
-            <a href="/tags/multi-teacher/">Multi-Teacher</a>
-        
-            <a href="/tags/post-training/">Post-Training</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/gvpogroup-variance-policy-optimization-for-large-language-model-post-training/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">GVPO：Group Variance Policy Optimization for Large Language Model Post-Training</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/llm-rl/">#LLM-RL</a><a href="/tags/distillation/">#distillation</a><a href="/tags/multi-teacher/">#multi-teacher</a><a href="/tags/post-training/">#post-training</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/distributed-training/">Training extremely large neural networks across thousands of GPUs</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/%E4%BB%8Egpt-2%E5%88%B0kimi-k3/">从 GPT-2 到 Kimi K3：大模型架构如何演进</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#阅读地图">阅读地图</a></li><li class="mg-toc-lvl-2"><a href="#问题为什么要融合多领域专家">§1
+问题：为什么要融合多领域专家？</a></li><li class="mg-toc-lvl-2"><a href="#四种已有范式为什么不够">§2 四种已有范式为什么不够？</a></li><li class="mg-toc-lvl-2"><a href="#mopd-流水线三阶段">§3 MOPD 流水线（三阶段）</a></li><li class="mg-toc-lvl-2"><a href="#反向-kl-的两种实现">§4 反向 KL 的两种实现</a></li><li class="mg-toc-lvl-3"><a href="#通用-reverse-kl-形式">4.1 通用 reverse-KL 形式</a></li><li class="mg-toc-lvl-3"><a href="#两种等价实现">4.2 两种等价实现</a></li><li class="mg-toc-lvl-2"><a href="#关键实验结果qwen3-30b-a3b">§5 关键实验结果（Qwen3-30B-A3B）</a></li><li class="mg-toc-lvl-2"><a href="#关键发现论文核心-insight">§6 关键发现（论文核心 insight）</a></li><li class="mg-toc-lvl-2"><a href="#我的批注">我的批注</a></li><li class="mg-toc-lvl-2"><a href="#行动项">行动项</a></li><li class="mg-toc-lvl-2"><a href="#相关论文自动聚合">相关论文（自动聚合）</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/single-stream-policy-optimization/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">Single-stream Policy Optimization</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/self-aligned-rewardtowards-effective-and-efficient-reasoners/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">SELF-ALIGNED REWARD：TOWARDS EFFECTIVE AND EFFICIENT REASONERS</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#阅读地图">阅读地图</a></li><li class="mg-toc-lvl-2"><a href="#问题为什么要融合多领域专家">§1
+问题：为什么要融合多领域专家？</a></li><li class="mg-toc-lvl-2"><a href="#四种已有范式为什么不够">§2 四种已有范式为什么不够？</a></li><li class="mg-toc-lvl-2"><a href="#mopd-流水线三阶段">§3 MOPD 流水线（三阶段）</a></li><li class="mg-toc-lvl-2"><a href="#反向-kl-的两种实现">§4 反向 KL 的两种实现</a></li><li class="mg-toc-lvl-3"><a href="#通用-reverse-kl-形式">4.1 通用 reverse-KL 形式</a></li><li class="mg-toc-lvl-3"><a href="#两种等价实现">4.2 两种等价实现</a></li><li class="mg-toc-lvl-2"><a href="#关键实验结果qwen3-30b-a3b">§5 关键实验结果（Qwen3-30B-A3B）</a></li><li class="mg-toc-lvl-2"><a href="#关键发现论文核心-insight">§6 关键发现（论文核心 insight）</a></li><li class="mg-toc-lvl-2"><a href="#我的批注">我的批注</a></li><li class="mg-toc-lvl-2"><a href="#行动项">行动项</a></li><li class="mg-toc-lvl-2"><a href="#相关论文自动聚合">相关论文（自动聚合）</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/dcpodynamic-clipping-policy-optimization/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">DCPO：DYNAMIC CLIPPING POLICY OPTIMIZATION</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/from-trial-and-error-to-improvementa-systematic-analysis-of-llm-exploration-mechanisms-in-rlvr/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">From Trial-and-Error to Improvement：A Systematic Analysis of LLM Exploration Mechanisms in RLVR</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
+
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script><script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
 
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
+  function getMermaidConfig() {
+    const dark = document.documentElement.dataset.scheme === 'dark';
+    return {
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      fontFamily: 'Inter, "Noto Sans SC", -apple-system, sans-serif',
+      themeVariables: dark ? {
+        background: '#1B1917',
+        primaryColor: '#27231F',
+        primaryTextColor: '#EDE7DD',
+        primaryBorderColor: '#E27250',
+        lineColor: '#9E9488',
+        secondaryColor: '#22282B',
+        tertiaryColor: '#23201D',
+        edgeLabelBackground: '#1B1917'
+      } : {
+        background: '#FFFFFF',
+        primaryColor: '#FAF3E8',
+        primaryTextColor: '#181615',
+        primaryBorderColor: '#C04E2D',
+        lineColor: '#6B635B',
+        secondaryColor: '#E7F0F3',
+        tertiaryColor: '#F3ECE0',
+        edgeLabelBackground: '#FAF6EE'
+      }
+    };
+  }
 
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
+  async function renderAllMermaid() {
+    const blocks = document.querySelectorAll('pre.mermaid, div.mermaid');
+    if (!blocks.length) return;
+    mermaid.initialize(getMermaidConfig());
+    let idx = 0;
+    for (const el of blocks) {
+      if (!el.dataset.mermaidSrc) {
+        el.dataset.mermaidSrc = (el.textContent || '').trim();
+      }
+      const src = el.dataset.mermaidSrc;
+      if (!src) continue;
+      try {
+        const id = 'mg-mermaid-' + (++idx) + '-' + Date.now();
+        const { svg } = await mermaid.render(id, src);
+        const wrapper = el.tagName === 'PRE' ? document.createElement('div') : el;
+        wrapper.className = 'mermaid mg-mermaid-diagram';
+        wrapper.dataset.mermaidSrc = src;
+        wrapper.innerHTML = svg;
+        if (wrapper !== el) el.replaceWith(wrapper);
+      } catch (err) {
+        console.warn('Mermaid render failed:', err);
+      }
     }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderAllMermaid);
+  } else {
+    renderAllMermaid();
+  }
+  window.addEventListener('mg:scheme-change', renderAllMermaid);
 </script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
-
-
-    </body>
+</body>
 </html>

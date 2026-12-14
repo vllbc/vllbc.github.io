@@ -1,0 +1,493 @@
+<!-- LEDGER
+| 值 | 出处 | 公式 |
+| 250000 | §5.1 | 1000000/4 |
+-->
+<!DOCTYPE html>
+<html lang="zh-CN" data-source-version="doc-2026-12">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>长上下文注意力 2026 全景：四条路线的取舍</title>
+<meta name="description" content="长上下文高效注意力机制全景：固定窗口、内容稀疏检索、先压缩再注意、固定状态递推四条路线各自留下什么、丢掉什么、以什么代价读回来。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/visual-reading/base.css">
+<style>
+code{overflow-wrap:anywhere}
+.sim-note{font-size:12px;color:var(--text-soft);line-height:1.7;margin:10px 0 0}
+details.handcalc{margin-top:14px}
+.flow text{font-family:Inter,"Noto Sans SC",sans-serif}
+.flow .svg-panel{fill:var(--bg-soft);stroke:var(--border);stroke-width:1}
+.flow .svg-box{fill:var(--bg-surface);stroke:var(--border-strong);stroke-width:1.1}
+.flow .svg-box-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.1}
+.flow .svg-box-c1{fill:var(--c1-soft);stroke:var(--c1);stroke-width:1.1}
+.flow .svg-box-c2{fill:var(--c2-soft);stroke:var(--c2);stroke-width:1.1}
+.flow .svg-box-c3{fill:var(--c3-soft);stroke:var(--c3);stroke-width:1.1}
+.flow .svg-title{fill:var(--text);font-size:12.5px;font-weight:700}
+.flow .svg-label{fill:var(--text);font-size:11.5px;font-weight:600}
+.flow .svg-small{fill:var(--text-muted);font-size:10px}
+.flow .svg-mono{fill:var(--text);font-family:"JetBrains Mono",monospace;font-size:10px;font-weight:600}
+.flow .svg-arrow{stroke:var(--text-soft);stroke-width:1.3;fill:none}
+.flow .svg-arrow-head{fill:var(--text-soft)}
+.route-card{display:none}
+.route-card.show{display:block}
+.route-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.route-head .name{font-size:15px;font-weight:700;color:var(--text)}
+.route-head .kind{font-size:11px;color:var(--text-soft);font-family:"JetBrains Mono",monospace}
+.kv-row{display:grid;grid-template-columns:92px 1fr;gap:10px;padding:7px 0;border-bottom:1px dashed var(--border);font-size:12.5px;line-height:1.7}
+.kv-row:last-child{border-bottom:0}
+.kv-row .k{color:var(--text-soft);font-size:11.5px}
+.kv-row .kv-val{color:var(--text)}
+.stars{color:var(--accent);letter-spacing:1px}
+.stars .dim{color:var(--border-strong)}
+@media (max-width:520px){
+  .sim{padding:18px}
+  .kv-row{grid-template-columns:76px 1fr}
+  .flow .svg-small{font-size:10.5px}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="/visual-reading/" title="返回精读列表">←</a>
+    <div class="label">长上下文注意力 · 2026 全景</div>
+    <nav>
+      <a href="#problem">两堵墙</a>
+      <a href="#prior">四条路线</a>
+      <a href="#method">丢什么</a>
+      <a href="#compare">路线对照</a>
+      <a href="#arch">Hybrid</a>
+      <a href="#results">实验数字</a>
+      <a href="#limits">口径边界</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+<header class="hero">
+  <span class="tag"><span class="dot"></span>LLM 架构 · 长上下文 · 注意力机制</span>
+  <h1>长上下文注意力 2026：四条路线，一个共同问题</h1>
+  <p class="hero-sub">
+    把上下文从 4K 拉到 1M，标准 Transformer 同时撞上 Prefill 的 O(N²) 算力墙与 Decode 的 KV Cache O(N) 带宽墙。
+    所有高效注意力机制，本质上都在回答同一个问题：过去读过的信息，以什么形式留下来，又以什么代价被重新读出来。
+  </p>
+  <div class="meta">
+    <span>高效注意力 · 2023–2026</span>
+    <a href="https://arxiv.org/abs/2502.11089" target="_blank" rel="noopener">NSA ↗</a>
+    <a href="https://github.com/fla-org/flash-linear-attention" target="_blank" rel="noopener">FLA ↗</a>
+  </div>
+</header>
+
+<div class="tldr">
+  <div class="tldr-head">TL;DR · 30 秒抓住核心</div>
+  <p>
+    不要背十几个缩写，按“历史笔记怎么存、怎么找”分成四条路线：<strong>固定局部窗口</strong>（SWA，只留最近 w 个原样 KV）、
+    <strong>内容稀疏检索</strong>（DSA 选 token、MSA 选 block，KV 全留但主注意力只读 Top-k）、
+    <strong>先压缩再注意</strong>（CSA 轻压 m=4 后稀疏选、HCA 重压 m'=128 后全量看）、
+    <strong>固定状态递推</strong>（GDN / KDA，取消随长度增长的 KV，只维护一张 d_k×d_v 的汇总表）。
+  </p>
+  <p>
+    四类路线“丢信息”的方式截然不同：SWA 硬截断远处信息；DSA/MSA 丢掉未被路由选中的读取路径；CSA/HCA 丢掉压缩过程不可逆抹掉的细粒度细节；
+    GDN/KDA 丢掉有限矩阵状态无法无损容纳的容量。
+  </p>
+  <p>
+    两条贯穿全文的铁律：<strong>少读 ≠ 少存</strong>——DSA 只读 Top-2048，但主 KV 仍按 O(N) 完整保留；
+    <strong>局部层状态固定 ≠ 整个混合模型显存固定</strong>——GDN 层是 O(1)，可工业模型仍保留 Full/MLA 层兜底。
+  </p>
+  <p>
+    因此前沿架构几乎都收敛到 Hybrid：Local Exact Memory（SWA）+ Cheap Persistent Memory（GDN/KDA/HCA）+ Selective Global Retrieval（Full/MLA/DSA/CSA），
+    用少量精确注意力层补齐远程召回，同时砍掉大部分 KV Cache。
+  </p>
+  <div class="metrics">
+    <div class="metric">
+      <div class="v" data-src="§3.2">6.51</div>
+      <div class="k">GLM-9B 朴素 4096 窗口 SWA 在 128K RULER 的分数；同设置 Full Attention 为 75.28</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§4.2">28.4<small>×</small></div>
+      <div class="k">MSA 在 1M 上下文下注意力 FLOPs 降幅；是理论算力比，不是端到端 wall-clock</div>
+    </div>
+    <div class="metric">
+      <div class="v" data-src="§6.3">75<small>%</small></div>
+      <div class="k">Kimi Linear 在 1M 上下文下相对全 MLA 架构的 KV Cache 缩减</div>
+    </div>
+  </div>
+</div>
+
+<section class="block" id="problem">
+  <div class="sec-head"><span class="sec-num">01</span><h2>两堵墙：Prefill 算不动，Decode 搬不完</h2></div>
+  <p class="sec-sub">读完这节你应该知道：为什么长上下文不是“把窗口调大”这么简单。</p>
+  <p>
+    <strong>Prefill 算力墙。</strong>因果自注意力里每个词都要和前面所有词算相关性，序列长度翻 10 倍，注意力分数矩阵的计算量涨 100 倍。
+    单头算力 O(N²d)，1M 上下文光算一遍分数就是天文数字。
+  </p>
+  <p>
+    <strong>Decode 显存与带宽墙。</strong>每吐一个新词，都要把前面全部历史 K/V 从 HBM 读进计算单元。此时算术强度极低，是典型的 Memory-Bound；
+    同时 KV Cache 随层数、头数、序列长度、batch size 线性膨胀，大并发下很快撑爆显存。
+  </p>
+  <p>
+    常见误区：FlashAttention 并没有消灭 O(N²)。它通过分块把计算留在片上 SRAM，避免把 N×N 矩阵写回 HBM，把<em>注意力矩阵的显存占用</em>从 O(N²) 降到 O(N)，
+    但数学结果与标准 Attention 相同，算力依然是 O(N²d)。
+  </p>
+  <p>
+    还有一个容易被忽略的地基：RoPE 让内积只依赖相对距离，RMSNorm / QK-Norm 防止百万 token 下 logits 爆炸。压缩或稀疏注意里怎么处理位置编码，直接决定长程外推成败。
+  </p>
+</section>
+
+<section class="block" id="prior">
+  <div class="sec-head"><span class="sec-num">02</span><h2>四条路线：历史笔记怎么存、怎么找</h2></div>
+  <p class="sec-sub">读完这节你应该能把任意一个新缩写归入四条路线之一。</p>
+  <div class="tbl-cap">表 1：四条历史笔记保留策略总览（§1.2）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead>
+        <tr><th>路线</th><th>直白比喻</th><th>经典代表</th><th>2026 进化</th><th>省了什么 / 代价</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>固定局部窗口</strong><br><span class="mono">Fixed Sparse</span></td>
+          <td>只留最近几页活页纸，太早的直接扔</td>
+          <td>SWA</td>
+          <td>作为所有混合架构的 Local Exact Memory 底座</td>
+          <td>存和读都降到 O(w)，但无法直接做远程精确检索</td>
+        </tr>
+        <tr>
+          <td><strong>内容稀疏检索</strong><br><span class="mono">Learned Sparse</span></td>
+          <td>活页笔记全留着，答题前先查目录只精读几页</td>
+          <td>DSA（选 token）<br>MSA（选 block）</td>
+          <td>LSA、HISA、AttentionIndex、ADIndex、IndexCache、MLI</td>
+          <td>大幅省主注意力计算，保真度高；主 KV 仍随 N 增长，索引器本身有开销</td>
+        </tr>
+        <tr>
+          <td><strong>先压缩再注意</strong><br><span class="mono">Compressed</span></td>
+          <td>先给旧书做摘要浓缩，再在摘要上检索或全读</td>
+          <td>CSA（轻压缩 + 稀疏选）<br>HCA（重压缩 + 全看）</td>
+          <td>CSA2（跨层共用压缩 KV 与索引）、TriAttention（块级稀疏 + 4/8-bit 混合精度）</td>
+          <td>同时压缩显存与计算；细粒度原话有压缩损失，需配 SWA 保近期细节</td>
+        </tr>
+        <tr>
+          <td><strong>固定状态递推</strong><br><span class="mono">Recurrent</span></td>
+          <td>不留活页纸，持续改写一张固定大小的汇总表</td>
+          <td>GDN（整体遗忘）<br>KDA（逐通道遗忘）</td>
+          <td>GDN-2（擦除/写入解耦）、KronLSTM（标量误差）、CKDA / Mamba-3、NoteBank</td>
+          <td>Decode 显存与单步算力恒定 O(1)；有限矩阵容量受限，极端长程精确召回弱于 Full/Sparse</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    三个高频归属纠偏：DSA 是 DeepSeek 在 V3.2 提出的，智谱 GLM-5 是把它迁移到自家 MLA 基座上；MSA 才是 MiniMax 自研，走 GQA-group 共享的 block 级 Top-k；
+    GDN 出自 NVlabs 等的论文，Qwen3-Next / Qwen3.5 是把它在 3:1 混合架构里发扬光大的代表。
+  </p>
+</section>
+
+<section class="block" id="method">
+  <div class="sec-head"><span class="sec-num">03</span><h2>四条路线各丢掉了什么</h2></div>
+  <p class="sec-sub">读完这节你应该能说出每条路线的信息损失发生在哪一步。</p>
+  <div class="card">
+    <div class="card-head"><span class="pill p1">路线一</span><h4>SWA：硬截断</h4></div>
+    <div class="sub">
+      窗口 W_t = {max(1, t−w+1), …, t} 内原封不动高保真，窗口外直接不可访问。
+      多层堆叠扩大的是“理论感受野”，不是精确访问通路——信息像 32 个人排队传话，逐层混合稀释，最后只剩模糊语境。
+      因此 SWA 的合理定位是 Local Exact Memory，而不是全局注意力的替代品。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p2">路线二</span><h4>DSA / MSA：丢未被选中的读取路径</h4></div>
+    <div class="sub">
+      先由轻量 Indexer 打分，再做 Top-k 截断，最后只在选中集合上做精确 Softmax。稀疏性来自 Top-k，不是 ReLU。
+      DSA 是 token 级（典型 k=2048），细粒度强但 gather 访存不规整；MSA 是 GQA-group 共享的 block 级（B_k=128、k=16，合计仍是 2048 token），
+      一次加载连续块喂给整组 Query，访存规整得多。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p3">路线三</span><h4>CSA / HCA：丢压缩抹掉的细节</h4></div>
+    <div class="sub">
+      CSA 把连续 m=4 个 token 用可学习逐通道权重压成 1 条压缩 KV，再在 N/4 条历史上跑稀疏选择；
+      HCA 用 m'=128 的重压缩把 1M token 压成约 8K 条摘要，然后在摘要上直接做 Dense 全量注意力。
+      两者都外挂一个未压缩 SWA（w=128）保眼前细节——既因为压缩会模糊刚写的代码，也因为严格因果下当前未完成的压缩块提供不了完整局部信息。
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="pill p4">路线四</span><h4>GDN / KDA：丢容量</h4></div>
+    <div class="sub">
+      状态矩阵 S_t ∈ R^{d_k×d_v} 只有固定多个数字，强行塞百万字精确符号必然发生键碰撞。
+      Delta Rule 先查旧值、只补写差值；GDN 加上数据依赖的标量遗忘门 α_t；KDA 把标量换成逐通道对角衰减 Diag(α_t)，让不同记忆维度有各自的“保质期”。
+      改进的是编辑精度，没有突破固定容量上限。
+    </div>
+  </div>
+</section>
+
+<section class="block" id="compare">
+  <div class="sec-head"><span class="sec-num">04</span><h2>路线对照：把 1M 上下文代进去看</h2></div>
+  <p class="sec-sub">读完这节你应该能对着具体数字判断每条路线到底省在哪一层。</p>
+  <div class="sim">
+    <div class="sim-top">
+      <div class="rule-btn active" data-route="swa">SWA</div>
+      <div class="rule-btn" data-route="dsa">DSA</div>
+      <div class="rule-btn" data-route="msa">MSA</div>
+      <div class="rule-btn" data-route="csa">CSA</div>
+      <div class="rule-btn" data-route="hca">HCA</div>
+      <div class="rule-btn" data-route="kda">KDA</div>
+    </div>
+    <div id="routePanel"></div>
+    <p class="sim-note">
+      复杂度与超参取自原文 §3–§6；1M 下的换算按文档给出的压缩比直接代入。星级为文档 §7.1 的定性评价，不是统一 benchmark 排名。
+    </p>
+    <details class="handcalc">
+      <summary>1M 上下文下的换算</summary>
+      <div class="details-body">
+        <p>CSA：压缩比 m = 4，1M / 4 = 250000 条压缩历史，另加 w = 128 条未压缩局部 KV。</p>
+        <p>HCA：压缩比 m' = 128，文档给出 N/m' ≈ 7813 条全局摘要，另加 w = 128 条局部 KV。</p>
+        <p>KDA：每 head 状态 128×128 = 16384 个元素，与上下文长度无关；Decode 瓶颈从 KV-cache-bandwidth 转为固定 state matrix 的 bandwidth。</p>
+        <p>DSA / MSA：主 KV 仍是 1M 条，省的是主注意力的读取量（2048 token），不是存储。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="block" id="arch">
+  <div class="sec-head"><span class="sec-num">05</span><h2>Hybrid：没有一条路线能拿满所有指标</h2></div>
+  <p class="sec-sub">读完这节你应该能画出前沿模型的通用三段式注意力排布。</p>
+  <figure>
+    <svg class="flow" viewBox="0 0 900 440" width="100%" role="img" aria-label="Hybrid 注意力三位一体架构图">
+      <rect class="svg-panel" x="10" y="10" width="880" height="420" rx="12"/>
+      <text class="svg-title" x="450" y="38" text-anchor="middle">前沿混合架构的三位一体</text>
+
+      <rect class="svg-box-c1" x="40" y="60" width="250" height="150" rx="10"/>
+      <text class="svg-label" x="165" y="86" text-anchor="middle">Local Exact Memory</text>
+      <text class="svg-mono" x="165" y="106" text-anchor="middle">SWA · w = 128 / 4096</text>
+      <text class="svg-small" x="165" y="130" text-anchor="middle">最近 w 个 token 原样保留</text>
+      <text class="svg-small" x="165" y="148" text-anchor="middle">局部语法 · 括号配对 · 代码块</text>
+      <text class="svg-small" x="165" y="166" text-anchor="middle">100% 无损，O(w) 成本</text>
+      <text class="svg-small" x="165" y="184" text-anchor="middle">但远处信息直接不可访问</text>
+
+      <rect class="svg-box-c2" x="325" y="60" width="250" height="150" rx="10"/>
+      <text class="svg-label" x="450" y="86" text-anchor="middle">Cheap Persistent Memory</text>
+      <text class="svg-mono" x="450" y="106" text-anchor="middle">GDN / KDA / HCA</text>
+      <text class="svg-small" x="450" y="130" text-anchor="middle">固定状态或重压缩摘要</text>
+      <text class="svg-small" x="450" y="148" text-anchor="middle">持续承载全局脉络与主题</text>
+      <text class="svg-small" x="450" y="166" text-anchor="middle">O(1) 或 O(N/m') 显存</text>
+      <text class="svg-small" x="450" y="184" text-anchor="middle">细节在覆盖/压缩中模糊</text>
+
+      <rect class="svg-box-accent" x="610" y="60" width="250" height="150" rx="10"/>
+      <text class="svg-label" x="735" y="86" text-anchor="middle">Selective Global Retrieval</text>
+      <text class="svg-mono" x="735" y="106" text-anchor="middle">Full / MLA / DSA / CSA</text>
+      <text class="svg-small" x="735" y="130" text-anchor="middle">全量 KV 或压缩 KV 上做 Top-k</text>
+      <text class="svg-small" x="735" y="148" text-anchor="middle">跨百万字点名捞取具体细节</text>
+      <text class="svg-small" x="735" y="166" text-anchor="middle">保真度最高，成本也最高</text>
+      <text class="svg-small" x="735" y="184" text-anchor="middle">少量层即可补齐远程召回</text>
+
+      <path class="svg-arrow" d="M165 210 L165 250 L450 250"/>
+      <path class="svg-arrow" d="M450 210 L450 250"/>
+      <path class="svg-arrow" d="M735 210 L735 250 L450 250"/>
+      <path class="svg-arrow-head" d="M450 256 L445 247 L455 247 Z"/>
+
+      <rect class="svg-box" x="250" y="262" width="400" height="52" rx="8"/>
+      <text class="svg-label" x="450" y="284" text-anchor="middle">统一 log-sum-exp 合并 · 联合 Softmax</text>
+      <text class="svg-small" x="450" y="301" text-anchor="middle">两路分别做 Softmax 再相加 = 错误</text>
+
+      <path class="svg-arrow" d="M450 314 L450 338"/>
+      <path class="svg-arrow-head" d="M450 344 L445 335 L455 335 Z"/>
+
+      <rect class="svg-box" x="250" y="350" width="400" height="46" rx="8"/>
+      <text class="svg-label" x="450" y="370" text-anchor="middle">层级异构排布（3:1 或搜索 placement）</text>
+      <text class="svg-small" x="450" y="387" text-anchor="middle">Kimi 3 KDA : 1 MLA · Qwen3-Next 3 GDN : 1 Full</text>
+
+      <text class="svg-small" x="450" y="418" text-anchor="middle">没有任何单一机制能同时拿满局部保真、全局感知、精准检索、低显存与规整算子</text>
+    </svg>
+    <figcaption>图 1：Hybrid 三位一体。三条路线分工不同，最终在同一个 Softmax 里联合归一化（§7.3、§8.3）。</figcaption>
+  </figure>
+  <p>
+    配比不是拍脑袋：Kimi Linear 的消融显示 3 层 KDA : 1 层 MLA 取得最低验证困惑度（5.65），甚至优于纯 MLA 的 5.77；
+    Qwen3-Next / Qwen3.5 用 3 层 GDN 配 1 层 Full。层数再往上加 KDA 比例，精确注意力层过少，长程召回开始吃紧（7:1 时 5.70，15:1 时 5.82）。
+  </p>
+</section>
+
+<section class="block" id="results">
+  <div class="sec-head"><span class="sec-num">06</span><h2>实验数字：只看同论文内部相对基线的结论</h2></div>
+  <p class="sec-sub">读完这节你应该知道哪些数字能引用、哪些只能当定性证据。</p>
+
+  <h4 class="sub-h">SWA 的崩塌：GLM-9B 上的 RULER</h4>
+  <div class="tbl-cap">表 2：RULER 长程检索成绩（§3.2）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>RULER 长度</th><th>Full Attention</th><th>Naive SWA Interleave</th></tr></thead>
+      <tbody>
+        <tr><td>4K</td><td>95.19</td><td>94.87</td></tr>
+        <tr><td>8K</td><td>93.67</td><td>54.02</td></tr>
+        <tr><td>16K</td><td>92.01</td><td>25.89</td></tr>
+        <tr><td>64K</td><td>85.35</td><td>8.32</td></tr>
+        <tr><td><strong>128K</strong></td><td><strong>75.28</strong></td><td><strong>6.51</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    短上下文几乎不掉，不能推出长程 retrieval 没问题。GLM 后续通过专门搜索“哪些层保留 Full Attention”，而不是机械 1:1 交替，显著改善了长程成绩——layer placement 本身就是关键超参数。
+  </p>
+
+  <h4 class="sub-h">KDA 的配比消融：Kimi Linear</h4>
+  <div class="tbl-cap">表 3：KDA : MLA 配比消融（§6.3）</div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>KDA : MLA 比例</th><th>Validation PPL ↓</th><th>解读</th></tr></thead>
+      <tbody>
+        <tr><td>0 : 1（纯 MLA）</td><td>5.77</td><td>基准，KV Cache 负担最重</td></tr>
+        <tr><td>1 : 1</td><td>5.66</td><td>混入 KDA 后质量反而提升</td></tr>
+        <tr><td><strong>3 : 1（选型）</strong></td><td><strong>5.65（最优）</strong></td><td>效果最好，且砍掉 75% 的 MLA KV 层</td></tr>
+        <tr><td>7 : 1</td><td>5.70</td><td>开始略微掉点，但仍优于纯 MLA</td></tr>
+        <tr><td>15 : 1</td><td>5.82</td><td>精确注意力层过少，长程召回吃紧</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    这组数字同时说明两件事：固定状态层确实能替代大部分 MLA 层；但替代到一定程度后，远程精确原话召回必须靠 MLA 兜底。
+  </p>
+
+  <h4 class="sub-h">稀疏检索的收益：DSA 迁移与 MSA</h4>
+  <p>
+    GLM-5 把 DSA 迁移到自有 MLA 基座，128K 下注意力计算降约 1.5–2×，MQ-NIAH 保持 100.0，MV-NIAH 从 95.5 升到 97.0，SQuAD 从 79.7 升到 86.0，HotpotQA 从 66.3 降到 63.0。
+    但这是单个 benchmark 的对比，不能推出“DSA 必然比 dense 更准”。
+  </p>
+  <p>
+    MSA 在 1M 下注意力 FLOPs 降低 28.4×，128K RULER 达到 dense 级检索。这个 28.4× 是<strong>注意力理论算力比</strong>，MLP/MoE、索引、通信和显存读写都会拉低整模型实际提速。
+  </p>
+</section>
+
+<section class="block" id="limits">
+  <div class="sec-head"><span class="sec-num">07</span><h2>口径边界：三个必须先问清楚的问题</h2></div>
+  <p class="sec-sub">读完这节你应该能在读任何一篇新论文的“提速 XX 倍”时先做三次校准。</p>
+  <ol>
+    <li><strong>它省的是“读”还是“存”？</strong>DSA / MSA 只省读取量，主 KV 仍按 O(N) 完整保留；CSA / HCA 才同时压缩存储；GDN / KDA 彻底取消随长度增长的 KV。把“少读”当成“少存”是最常见的误读。</li>
+    <li><strong>需要从头训练、CPT 微调，还是离线校准？</strong>DSA 需要 Dense warm-up（约 1000 steps / 2.1B tokens）+ Sparse adaptation（约 943.7B tokens）；MSA-PT 从头稀疏预训练，MSA-CPT 从 2.6T-token dense GQA 出发再做 400B。不是“dense 训完推理时突然 Top-k”。</li>
+    <li><strong>测速口径是单个算子、单层注意力，还是端到端？</strong>MSA 的 28.4× 是 1M 注意力 FLOPs；KDA 的 6.3× 是特定 I/O 条件下的 decoding throughput；两者不能横向排序。</li>
+  </ol>
+  <p>
+    还有两条硬边界。其一，固定状态有信息论天花板：状态矩阵只有 d_k×d_v 个数字，百万字的精确 UUID 或随机数字塞不进去，所以工业界从不纯用 GDN。
+    其二，纸面 O(N) 如果没有规整的高效 kernel，真实推理里可能跑不过优化后的混合架构——稀疏 gather、Chunkwise WY 递推、融合混合精度 Softmax 在原生 PyTorch 急切模式下会产生海量显存读写与 kernel launch 开销。
+  </p>
+  <p>
+    最后一个工程暗坑：GDN / KDA 的 state precision 比 KV precision 更敏感。KV 只被读、不被反复覆盖，量化到 FP8 也能稳住；状态矩阵要经历几万次连续乘加，BF16 存储会让舍入误差雪球式累积，核心状态更新与累加必须保 FP32。
+  </p>
+</section>
+
+<footer>
+  <div>长上下文注意力 2026 全景：四条路线的取舍</div>
+  <div class="src">
+    来源：飞书技术文档《长上下文高效注意力机制》（2026-12-08 更新）· §1–§9<br>
+    延伸：<a href="https://arxiv.org/abs/2502.11089">NSA</a> ·
+    <a href="https://arxiv.org/abs/2610.42147">LSA</a> ·
+    <a href="https://arxiv.org/abs/2609.19969">CSA2</a> ·
+    <a href="https://arxiv.org/abs/2605.22791">GDN-2</a> ·
+    <a href="https://arxiv.org/abs/2603.15569">Mamba-3</a>
+  </div>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var routes = {
+    swa: {
+      name: 'SWA', kind: 'Fixed Sparse · 固定局部窗口',
+      save: '仅最近 w 个原始 KV（环形缓冲区滚动覆盖）',
+      prefill: 'O(Nwd)',
+      decode: 'O(wd)',
+      kv: '常数 O(wd)，与 N 无关',
+      at1m: '只读最近 w 个 token；远处信息完全不可访问',
+      recall: 1,
+      note: '高保真局部底座，不能单独扛长程召回。GLM-9B 128K RULER 仅 6.51。'
+    },
+    dsa: {
+      name: 'DSA', kind: 'Learned Sparse · Token 级精选',
+      save: '全量 KV（或 MLA 潜在表示），不压缩',
+      prefill: '主 O(Nkd)；Indexer 仍含轻量 O(N²H_I d_I)',
+      decode: 'routing + O(kd)，典型 k = 2048',
+      kv: 'O(N)，随长度线性增长',
+      at1m: '主注意力只读 2048 个 token，但 1M 条 KV 全部保留',
+      recall: 5,
+      note: 'token 级粒度细，代码符号与大海捞针保真度高；gather 访存不规整。'
+    },
+    msa: {
+      name: 'MSA', kind: 'Learned Sparse · Block 级精选',
+      save: '全量 KV，按块组织',
+      prefill: '主 O(NkB_kd)；token 索引含轻量 O(N²H_kv d_idx)',
+      decode: 'routing + O(kB_kd)，B_k = 128、k = 16',
+      kv: 'O(N)，随长度线性增长',
+      at1m: '每次选 16 个块 × 128 = 2048 token，GQA 组内共享',
+      recall: 4,
+      note: '连续块加载，访存规整；1M 注意力 FLOPs 降 28.4×。'
+    },
+    csa: {
+      name: 'CSA', kind: 'Compressed · 轻压缩 + 稀疏选',
+      save: '每 m = 4 个 token 压成 1 条压缩 KV，另加 w = 128 未压缩 SWA',
+      prefill: '索引约 O(N²/m) + 主 O(N(k+w)d)',
+      decode: '压缩检索 + 局部窗口',
+      kv: 'O(N/m + w)',
+      at1m: '1M / 4 = 250000 条压缩历史，另加 128 条局部原样 KV',
+      recall: 4,
+      note: '同时省存与省算；压缩会抹掉细粒度细节，必须外挂 SWA。'
+    },
+    hca: {
+      name: 'HCA', kind: 'Compressed · 重压缩 + Dense 全看',
+      save: '每 m\' = 128 个 token 压成 1 条全局摘要，另加 w = 128 未压缩 SWA',
+      prefill: 'O(N²d/m\') + O(Nwd)',
+      decode: 'O((N/m\' + w)d)',
+      kv: 'O(N/m\' + w)',
+      at1m: '约 7813 条全局摘要上做 Dense 注意力，另加 128 条局部 KV',
+      recall: 3,
+      note: '低成本浏览全局大纲与跨篇章聚合，GPU 计算极其规整；不适合精确细节检索。'
+    },
+    kda: {
+      name: 'KDA', kind: 'Recurrent · 逐通道遗忘',
+      save: '固定矩阵状态 S_t，不保留任何 KV',
+      prefill: 'O(N d_k d_v)，Chunkwise WY 并行',
+      decode: '常数 O(d_k d_v)',
+      kv: '常数 state，与 N 无关',
+      at1m: '每 head 128×128 = 16384 个状态元素，1M 与 1K 完全相同',
+      recall: 2,
+      note: 'Decode 显存与单步算力恒定；有限容量，精确原话召回需 MLA 兜底。'
+    }
+  };
+  var panel = document.getElementById('routePanel');
+  if (!panel) return;
+
+  function stars(n) {
+    var s = '';
+    for (var i = 0; i < 5; i++) s += i < n ? '★' : '<span class="dim">★</span>';
+    return s;
+  }
+
+  function render(key) {
+    var r = routes[key];
+    panel.innerHTML =
+      '<div class="route-card show">' +
+        '<div class="route-head"><span class="name">' + r.name + '</span><span class="kind">' + r.kind + '</span></div>' +
+        '<div class="kv-row"><div class="k">保存方式</div><div class="kv-val">' + r.save + '</div></div>' +
+        '<div class="kv-row"><div class="k">Prefill</div><div class="kv-val mono">' + r.prefill + '</div></div>' +
+        '<div class="kv-row"><div class="k">Decode / token</div><div class="kv-val mono">' + r.decode + '</div></div>' +
+        '<div class="kv-row"><div class="k">KV 随 N</div><div class="kv-val">' + r.kv + '</div></div>' +
+        '<div class="kv-row"><div class="k">1M 下</div><div class="kv-val">' + r.at1m + '</div></div>' +
+        '<div class="kv-row"><div class="k">远程精查</div><div class="kv-val stars">' + stars(r.recall) + '</div></div>' +
+        '<div class="kv-row"><div class="k">一句话</div><div class="kv-val">' + r.note + '</div></div>' +
+      '</div>';
+  }
+
+  var btns = document.querySelectorAll('.rule-btn[data-route]');
+  btns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      btns.forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      render(b.getAttribute('data-route'));
+    });
+  });
+
+  render('swa');
+})();
+</script>
+</body>
+</html>

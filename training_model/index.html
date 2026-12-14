@@ -1,244 +1,102 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content="整体训练流程架构 这是一个基于Megatron-LM框架的多模态（视觉-语言）模型训练脚本。训练流程从__main__入口开始：\nif __name__ == &quot;__main__&quot;: train_valid_test_dataloaders_provider.is_distributed = True pretrain( train_valid_test_dataloaders_provider, model_provider, ModelType.encoder_or_decoder, forward_step, args_defaults={&#39;tokenizer_type&#39;: &#39;Qwen2VLTokenizer&#39;}, extra_args_provider=get_patch_args, process_non_loss_data_func=write_online_eval_to_tensorboard, non_loss_data_func=run_online_eval, ) 核心组件详解 1. 模型构建 (model_provider) def model_provider( pre_process=True, post_process=True, add_encoder=True, add_decoder=True, vp_stage: Optional[int] = None ) -&gt; Union[Qwen2_5VLModel]: args = get_args() print_rank_0(&quot;start building qwen2-vl model ...&quot;) # Config of vit, llm and projector config = core_transformer_config_from_args(args, Qwen2VLTransformerConfig) use_te = args.transformer_impl == &quot;transformer_engine&quot; if not use_te: raise NotImplementedError(&quot;The Qwen2-VL model is only implemented with TransformerEngine!&quot;) if args.rotary_seq_len_interpolation_factor is not None or args.rotary_seq_len_interpolation_factor != 1: print_rank_0(&#39;Multimodal RoPE currently not support RoPE interpolation, set to None...&#39;) args.rotary_seq_len_interpolation_factor = None vision_config = get_vision_model_config(args, deepcopy(config)) vision_config.pipeline_model_parallel_size = 1 vision_config.num_layers_in_first_pipeline_stage = None vision_projector_config = get_vision_projection_config(deepcopy(config), vision_config.hidden_size, vision_config.spatial_merge_size) print_rank_0(&quot;building Qwen2-5-VL model in TE...&quot;) # Layer Specs of vit, llm and projector transformer_layer_spec = get_gpt_layer_with_transformer_engine_spec(args.qk_layernorm) vision_model_spec = get_qwen2vl_vision_model_spec() vision_projector_spec = get_mlp_module_spec(add_norm=False).submodules model = Qwen2_5VLModel( language_transformer_config=config, language_transformer_layer_spec=transformer_layer_spec, language_vocab_size=args.padded_vocab_size, language_max_sequence_length=args.max_position_embeddings, vision_transformer_config=vision_config, vision_transformer_layer_spec=vision_model_spec, drop_vision_class_token=False, # NOTE: no class token to drop? vision_projection_config=vision_projector_config, vision_projection_layer_spec=vision_projector_spec, vision_projection_type=&#39;mlp&#39;, allow_missing_vision_projection_checkpoint= False, # TODO: may parameterized language_position_embedding_type=args.position_embedding_type, language_rotary_percent=args.rotary_percent, language_rotary_base=args.rotary_base, pre_process=pre_process, post_process=post_process, add_decoder=add_decoder, add_encoder=add_encoder, fp16_lm_cross_entropy=args.fp16_lm_cross_entropy, parallel_output=True, language_share_embeddings_and_output_weights=not args.untie_embeddings_and_output_weights, vp_stage=vp_stage ) model.freeze( freeze_language_model=getattr(args, &#39;freeze_LM&#39;, False), freeze_vision_model=getattr(args, &#39;freeze_ViT&#39;, False), freeze_vision_projection=False ) return model 作用：构建Qwen2.5-VL多模态模型 - 创建三个组件的配置：语言模型、视觉模型、视觉投影层 - 使用TransformerEngine实现（强制要求） - 支持冻结语言模型或视觉模型的参数\n">
-<title>training_model</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="整体训练流程架构 这是一个基于Megatron-LM框架的多模态（视觉-语言）模型训练脚本。训练流程从__main__入口开始： if __name__ == &amp;quot;__main__&amp;quot;: train_valid_test_dataloaders_provider.is_distributed = …">
+  <title>training_model · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/training_model/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="training_model">
+  <meta property="og:description" content="整体训练流程架构 这是一个基于Megatron-LM框架的多模态（视觉-语言）模型训练脚本。训练流程从__main__入口开始： if __name__ == &amp;quot;__main__&amp;quot;: train_valid_test_dataloaders_provider.is_distributed = …">
+  <meta property="og:url" content="https://blog.vllbc.top/training_model/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="training_model">
+  <meta name="twitter:description" content="整体训练流程架构 这是一个基于Megatron-LM框架的多模态（视觉-语言）模型训练脚本。训练流程从__main__入口开始： if __name__ == &amp;quot;__main__&amp;quot;: train_valid_test_dataloaders_provider.is_distributed = …">
 
-<link rel="canonical" href="https://blog.vllbc.top/training_model/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="training_model">
-<meta property='og:description' content="整体训练流程架构 这是一个基于Megatron-LM框架的多模态（视觉-语言）模型训练脚本。训练流程从__main__入口开始：\nif __name__ == &quot;__main__&quot;: train_valid_test_dataloaders_provider.is_distributed = True pretrain( train_valid_test_dataloaders_provider, model_provider, ModelType.encoder_or_decoder, forward_step, args_defaults={&#39;tokenizer_type&#39;: &#39;Qwen2VLTokenizer&#39;}, extra_args_provider=get_patch_args, process_non_loss_data_func=write_online_eval_to_tensorboard, non_loss_data_func=run_online_eval, ) 核心组件详解 1. 模型构建 (model_provider) def model_provider( pre_process=True, post_process=True, add_encoder=True, add_decoder=True, vp_stage: Optional[int] = None ) -&gt; Union[Qwen2_5VLModel]: args = get_args() print_rank_0(&quot;start building qwen2-vl model ...&quot;) # Config of vit, llm and projector config = core_transformer_config_from_args(args, Qwen2VLTransformerConfig) use_te = args.transformer_impl == &quot;transformer_engine&quot; if not use_te: raise NotImplementedError(&quot;The Qwen2-VL model is only implemented with TransformerEngine!&quot;) if args.rotary_seq_len_interpolation_factor is not None or args.rotary_seq_len_interpolation_factor != 1: print_rank_0(&#39;Multimodal RoPE currently not support RoPE interpolation, set to None...&#39;) args.rotary_seq_len_interpolation_factor = None vision_config = get_vision_model_config(args, deepcopy(config)) vision_config.pipeline_model_parallel_size = 1 vision_config.num_layers_in_first_pipeline_stage = None vision_projector_config = get_vision_projection_config(deepcopy(config), vision_config.hidden_size, vision_config.spatial_merge_size) print_rank_0(&quot;building Qwen2-5-VL model in TE...&quot;) # Layer Specs of vit, llm and projector transformer_layer_spec = get_gpt_layer_with_transformer_engine_spec(args.qk_layernorm) vision_model_spec = get_qwen2vl_vision_model_spec() vision_projector_spec = get_mlp_module_spec(add_norm=False).submodules model = Qwen2_5VLModel( language_transformer_config=config, language_transformer_layer_spec=transformer_layer_spec, language_vocab_size=args.padded_vocab_size, language_max_sequence_length=args.max_position_embeddings, vision_transformer_config=vision_config, vision_transformer_layer_spec=vision_model_spec, drop_vision_class_token=False, # NOTE: no class token to drop? vision_projection_config=vision_projector_config, vision_projection_layer_spec=vision_projector_spec, vision_projection_type=&#39;mlp&#39;, allow_missing_vision_projection_checkpoint= False, # TODO: may parameterized language_position_embedding_type=args.position_embedding_type, language_rotary_percent=args.rotary_percent, language_rotary_base=args.rotary_base, pre_process=pre_process, post_process=post_process, add_decoder=add_decoder, add_encoder=add_encoder, fp16_lm_cross_entropy=args.fp16_lm_cross_entropy, parallel_output=True, language_share_embeddings_and_output_weights=not args.untie_embeddings_and_output_weights, vp_stage=vp_stage ) model.freeze( freeze_language_model=getattr(args, &#39;freeze_LM&#39;, False), freeze_vision_model=getattr(args, &#39;freeze_ViT&#39;, False), freeze_vision_projection=False ) return model 作用：构建Qwen2.5-VL多模态模型 - 创建三个组件的配置：语言模型、视觉模型、视觉投影层 - 使用TransformerEngine实现（强制要求） - 支持冻结语言模型或视觉模型的参数\n">
-<meta property='og:url' content='https://blog.vllbc.top/training_model/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='coding' /><meta property='article:tag' content='pai-megatron' /><meta property='article:published_time' content='2025-11-12T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2025-11-12T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="training_model">
-<meta name="twitter:description" content="整体训练流程架构 这是一个基于Megatron-LM框架的多模态（视觉-语言）模型训练脚本。训练流程从__main__入口开始：\nif __name__ == &quot;__main__&quot;: train_valid_test_dataloaders_provider.is_distributed = True pretrain( train_valid_test_dataloaders_provider, model_provider, ModelType.encoder_or_decoder, forward_step, args_defaults={&#39;tokenizer_type&#39;: &#39;Qwen2VLTokenizer&#39;}, extra_args_provider=get_patch_args, process_non_loss_data_func=write_online_eval_to_tensorboard, non_loss_data_func=run_online_eval, ) 核心组件详解 1. 模型构建 (model_provider) def model_provider( pre_process=True, post_process=True, add_encoder=True, add_decoder=True, vp_stage: Optional[int] = None ) -&gt; Union[Qwen2_5VLModel]: args = get_args() print_rank_0(&quot;start building qwen2-vl model ...&quot;) # Config of vit, llm and projector config = core_transformer_config_from_args(args, Qwen2VLTransformerConfig) use_te = args.transformer_impl == &quot;transformer_engine&quot; if not use_te: raise NotImplementedError(&quot;The Qwen2-VL model is only implemented with TransformerEngine!&quot;) if args.rotary_seq_len_interpolation_factor is not None or args.rotary_seq_len_interpolation_factor != 1: print_rank_0(&#39;Multimodal RoPE currently not support RoPE interpolation, set to None...&#39;) args.rotary_seq_len_interpolation_factor = None vision_config = get_vision_model_config(args, deepcopy(config)) vision_config.pipeline_model_parallel_size = 1 vision_config.num_layers_in_first_pipeline_stage = None vision_projector_config = get_vision_projection_config(deepcopy(config), vision_config.hidden_size, vision_config.spatial_merge_size) print_rank_0(&quot;building Qwen2-5-VL model in TE...&quot;) # Layer Specs of vit, llm and projector transformer_layer_spec = get_gpt_layer_with_transformer_engine_spec(args.qk_layernorm) vision_model_spec = get_qwen2vl_vision_model_spec() vision_projector_spec = get_mlp_module_spec(add_norm=False).submodules model = Qwen2_5VLModel( language_transformer_config=config, language_transformer_layer_spec=transformer_layer_spec, language_vocab_size=args.padded_vocab_size, language_max_sequence_length=args.max_position_embeddings, vision_transformer_config=vision_config, vision_transformer_layer_spec=vision_model_spec, drop_vision_class_token=False, # NOTE: no class token to drop? vision_projection_config=vision_projector_config, vision_projection_layer_spec=vision_projector_spec, vision_projection_type=&#39;mlp&#39;, allow_missing_vision_projection_checkpoint= False, # TODO: may parameterized language_position_embedding_type=args.position_embedding_type, language_rotary_percent=args.rotary_percent, language_rotary_base=args.rotary_base, pre_process=pre_process, post_process=post_process, add_decoder=add_decoder, add_encoder=add_encoder, fp16_lm_cross_entropy=args.fp16_lm_cross_entropy, parallel_output=True, language_share_embeddings_and_output_weights=not args.untie_embeddings_and_output_weights, vp_stage=vp_stage ) model.freeze( freeze_language_model=getattr(args, &#39;freeze_LM&#39;, False), freeze_vision_model=getattr(args, &#39;freeze_ViT&#39;, False), freeze_vision_projection=False ) return model 作用：构建Qwen2.5-VL多模态模型 - 创建三个组件的配置：语言模型、视觉模型、视觉投影层 - 使用TransformerEngine实现（强制要求） - 支持冻结语言模型或视觉模型的参数\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/pai-megatron/" style="background-color: hsl(97, 60%, 84%); color: hsl(97, 60%, 15%);">
-                Pai-Megatron
-            </a>
-        
-            
-            
-            
-            <a href="/categories/coding/" style="background-color: hsl(47, 60%, 84%); color: hsl(47, 60%, 15%);">
-                Coding
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/training_model/">training_model</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2025-11-12T00:00:00Z'>2025-11-12</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 5 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <h2 id="整体训练流程架构">整体训练流程架构</h2>
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--moss"></i>系统与工程
+        </span><span class="mg-sep">·</span>
+          <time datetime="2025-11-12">2025.11.12</time></div><h1 class="mg-article-head__title" id="mg-article-title">training_model</h1></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <h2 id="整体训练流程架构">整体训练流程架构</h2>
 <p>这是一个基于Megatron-LM框架的多模态（视觉-语言）模型训练脚本。训练流程从<code>__main__</code>入口开始：</p>
 <div class="sourceCode" id="cb1"><pre
 class="sourceCode 427:439:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="va">__name__</span> <span class="op">==</span> <span class="st">&quot;__main__&quot;</span>:</span>
@@ -322,10 +180,12 @@ class="sourceCode 70:133:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sour
 <span id="cb2-62"><a href="#cb2-62" aria-hidden="true" tabindex="-1"></a>    )</span>
 <span id="cb2-63"><a href="#cb2-63" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb2-64"><a href="#cb2-64" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> model</span></code></pre></div>
-<p><strong>作用</strong>：构建Qwen2.5-VL多模态模型 -
-创建三个组件的配置：语言模型、视觉模型、视觉投影层 -
-使用TransformerEngine实现（强制要求） -
-支持冻结语言模型或视觉模型的参数</p>
+<p><strong>作用</strong>：构建Qwen2.5-VL多模态模型</p>
+<ul>
+<li>创建三个组件的配置：语言模型、视觉模型、视觉投影层</li>
+<li>使用TransformerEngine实现（强制要求）</li>
+<li>支持冻结语言模型或视觉模型的参数</li>
+</ul>
 <h3 id="数据加载-train_valid_test_dataloaders_provider">2.
 <strong>数据加载
 (<code>train_valid_test_dataloaders_provider</code>)</strong></h3>
@@ -378,9 +238,12 @@ class="sourceCode 356:403:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 <span id="cb3-46"><a href="#cb3-46" aria-hidden="true" tabindex="-1"></a>    test_dataloader <span class="op">=</span> <span class="va">None</span> <span class="co"># </span><span class="al">NOTE</span><span class="co">: no test</span></span>
 <span id="cb3-47"><a href="#cb3-47" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb3-48"><a href="#cb3-48" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> EnergonDataloader(train_dataloader), valid_dataloader, <span class="va">None</span></span></code></pre></div>
-<p><strong>作用</strong>：创建分布式数据加载器 - 只在tensor并行的rank
-0上创建dataloader - 使用Megatron Energon框架处理多模态数据 -
-支持断点续训时恢复dataloader状态</p>
+<p><strong>作用</strong>：创建分布式数据加载器</p>
+<ul>
+<li>只在tensor并行的rank 0上创建dataloader</li>
+<li>使用Megatron Energon框架处理多模态数据</li>
+<li>支持断点续训时恢复dataloader状态</li>
+</ul>
 <h3 id="数据集创建-datasets_provider">3. <strong>数据集创建
 (<code>datasets_provider</code>)</strong></h3>
 <div class="sourceCode" id="cb4"><pre
@@ -422,9 +285,11 @@ class="sourceCode 316:353:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 <span id="cb4-36"><a href="#cb4-36" aria-hidden="true" tabindex="-1"></a>    ]</span>
 <span id="cb4-37"><a href="#cb4-37" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb4-38"><a href="#cb4-38" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> train_dataset, val_datasets_without_source_datasets, <span class="va">None</span></span></code></pre></div>
-<p><strong>作用</strong>：配置训练和验证数据集 -
-使用<code>TaskEncoder</code>处理多模态任务 -
-验证集使用<code>RepeatDataset</code>和<code>LimitDataset</code>包装，确保固定的评估步数</p>
+<p><strong>作用</strong>：配置训练和验证数据集</p>
+<ul>
+<li>使用<code>TaskEncoder</code>处理多模态任务</li>
+<li>验证集使用<code>RepeatDataset</code>和<code>LimitDataset</code>包装，确保固定的评估步数</li>
+</ul>
 <h3 id="批次数据获取-get_batch">4. <strong>批次数据获取
 (<code>get_batch</code>)</strong></h3>
 <div class="sourceCode" id="cb5"><pre
@@ -492,10 +357,14 @@ class="sourceCode 166:229:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 <span id="cb5-62"><a href="#cb5-62" aria-hidden="true" tabindex="-1"></a>        image_input_mask, </span>
 <span id="cb5-63"><a href="#cb5-63" aria-hidden="true" tabindex="-1"></a>        video_input_mask</span>
 <span id="cb5-64"><a href="#cb5-64" aria-hidden="true" tabindex="-1"></a>    )</span></code></pre></div>
-<p><strong>作用</strong>：从数据迭代器获取并处理一个batch -
-使用<code>broadcast_data</code>在tensor并行组间广播数据（只有rank
-0读取数据） - 处理多模态输入：文本tokens、图像、视频 -
-获取位置编码和损失掩码 - 使用NVTX标记进行性能分析</p>
+<p><strong>作用</strong>：从数据迭代器获取并处理一个batch</p>
+<ul>
+<li>使用<code>broadcast_data</code>在tensor并行组间广播数据（只有rank
+0读取数据）</li>
+<li>处理多模态输入：文本tokens、图像、视频</li>
+<li>获取位置编码和损失掩码</li>
+<li>使用NVTX标记进行性能分析</li>
+</ul>
 <h3 id="位置编码和掩码生成-get_ltor_masks_and_position_ids">5.
 <strong>位置编码和掩码生成
 (<code>get_ltor_masks_and_position_ids</code>)</strong></h3>
@@ -530,10 +399,12 @@ class="sourceCode 135:164:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 <span id="cb6-28"><a href="#cb6-28" aria-hidden="true" tabindex="-1"></a>    attention_mask <span class="op">=</span> <span class="va">None</span></span>
 <span id="cb6-29"><a href="#cb6-29" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-30"><a href="#cb6-30" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> attention_mask, loss_mask, position_ids</span></code></pre></div>
-<p><strong>作用</strong>：为多模态输入生成位置编码 -
-使用特殊的RoPE索引处理图像/视频的时空网格信息 -
-<code>position_ids</code>是3维的（支持多模态RoPE） -
-创建损失掩码，忽略padding和可选的prompt部分</p>
+<p><strong>作用</strong>：为多模态输入生成位置编码</p>
+<ul>
+<li>使用特殊的RoPE索引处理图像/视频的时空网格信息</li>
+<li><code>position_ids</code>是3维的（支持多模态RoPE）</li>
+<li>创建损失掩码，忽略padding和可选的prompt部分</li>
+</ul>
 <h3 id="前向传播-forward_step">6. <strong>前向传播
 (<code>forward_step</code>)</strong></h3>
 <div class="sourceCode" id="cb7"><pre
@@ -578,9 +449,12 @@ class="sourceCode 260:300:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 <span id="cb7-39"><a href="#cb7-39" aria-hidden="true" tabindex="-1"></a>    )</span>
 <span id="cb7-40"><a href="#cb7-40" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb7-41"><a href="#cb7-41" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> output_tensor, partial(loss_func, loss_mask)</span></code></pre></div>
-<p><strong>作用</strong>：执行一次训练前向传播 - 合并图像和视频数据 -
-通过<code>video_start_index</code>区分图像和视频 -
-返回输出和损失函数（使用<code>partial</code>绑定loss_mask）</p>
+<p><strong>作用</strong>：执行一次训练前向传播</p>
+<ul>
+<li>合并图像和视频数据</li>
+<li>通过<code>video_start_index</code>区分图像和视频</li>
+<li>返回输出和损失函数（使用<code>partial</code>绑定loss_mask）</li>
+</ul>
 <h3 id="损失计算-loss_func">7. <strong>损失计算
 (<code>loss_func</code>)</strong></h3>
 <div class="sourceCode" id="cb8"><pre
@@ -612,9 +486,13 @@ class="sourceCode 231:258:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 <span id="cb8-26"><a href="#cb8-26" aria-hidden="true" tabindex="-1"></a>    averaged_loss <span class="op">=</span> averaged_loss[<span class="dv">0</span>] <span class="op">/</span> averaged_loss[<span class="dv">1</span>]</span>
 <span id="cb8-27"><a href="#cb8-27" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb8-28"><a href="#cb8-28" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> loss[<span class="dv">0</span>] <span class="op">/</span> loss[<span class="dv">1</span>] <span class="op">*</span> args.context_parallel_size, {<span class="st">&quot;lm loss&quot;</span>: averaged_loss}</span></code></pre></div>
-<p><strong>作用</strong>：计算并聚合损失 - 应用loss_mask忽略特定tokens -
-在context并行组和data并行组间聚合损失 - 支持NaN检测 -
-返回局部损失和全局平均损失</p>
+<p><strong>作用</strong>：计算并聚合损失</p>
+<ul>
+<li>应用loss_mask忽略特定tokens</li>
+<li>在context并行组和data并行组间聚合损失</li>
+<li>支持NaN检测</li>
+<li>返回局部损失和全局平均损失</li>
+</ul>
 <h3 id="辅助类和函数">8. <strong>辅助类和函数</strong></h3>
 <h4 id="energondataloader"><code>EnergonDataloader</code></h4>
 <div class="sourceCode" id="cb9"><pre
@@ -632,8 +510,12 @@ class="sourceCode 406:420:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 <span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> save_state(<span class="va">self</span>):</span>
 <span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="va">self</span>._dataloader.save_state_rank()</span></code></pre></div>
-<p><strong>作用</strong>：包装Energon dataloader以兼容Megatron训练循环 -
-提供无限循环的迭代器 - 支持保存和恢复状态</p>
+<p><strong>作用</strong>：包装Energon
+dataloader以兼容Megatron训练循环</p>
+<ul>
+<li>提供无限循环的迭代器</li>
+<li>支持保存和恢复状态</li>
+</ul>
 <h4 id="cyclic_iter"><code>cyclic_iter</code></h4>
 <div class="sourceCode" id="cb10"><pre
 class="sourceCode 422:425:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sourceCode python"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> cyclic_iter(<span class="bu">iter</span>):</span>
@@ -698,186 +580,84 @@ class="sourceCode 302:314:examples/qwen2_5_vl/pretrain_qwen.py"><code class="sou
 </ol>
 <p>这是一个完整的多模态大模型训练pipeline，充分利用了Megatron-LM的分布式训练能力。</p>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/coding/">Coding</a>
-        
-            <a href="/tags/pai-megatron/">Pai-Megatron</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/llavaov_1_5/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">llavaov_1_5</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/coding/">#coding</a><a href="/tags/pai-megatron/">#pai-megatron</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/hf2megatron/">hf2megatron</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/llavaov_1_5/">llavaov_1_5</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#整体训练流程架构">整体训练流程架构</a></li><li class="mg-toc-lvl-2"><a href="#核心组件详解">核心组件详解</a></li><li class="mg-toc-lvl-3"><a href="#模型构建-model_provider">1. 模型构建 (model_provider)</a></li><li class="mg-toc-lvl-3"><a href="#数据加载-train_valid_test_dataloaders_provider">2. 数据加载 (train_valid_test_dataloaders_provider)</a></li><li class="mg-toc-lvl-3"><a href="#数据集创建-datasets_provider">3. 数据集创建 (datasets_provider)</a></li><li class="mg-toc-lvl-3"><a href="#批次数据获取-get_batch">4. 批次数据获取 (get_batch)</a></li><li class="mg-toc-lvl-3"><a href="#位置编码和掩码生成-get_ltor_masks_and_position_ids">5. 位置编码和掩码生成 (get_ltor_masks_and_position_ids)</a></li><li class="mg-toc-lvl-3"><a href="#前向传播-forward_step">6. 前向传播 (forward_step)</a></li><li class="mg-toc-lvl-3"><a href="#损失计算-loss_func">7. 损失计算 (loss_func)</a></li><li class="mg-toc-lvl-3"><a href="#辅助类和函数">8. 辅助类和函数</a></li><li class="mg-toc-lvl-2"><a href="#训练流程总结">训练流程总结</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/cr%E9%98%85%E8%AF%BB%E8%AE%B0%E5%BD%95/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">cr阅读记录</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/qwen3vl-deepseek/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">qwen3vl&#43;deepseek</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#整体训练流程架构">整体训练流程架构</a></li><li class="mg-toc-lvl-2"><a href="#核心组件详解">核心组件详解</a></li><li class="mg-toc-lvl-3"><a href="#模型构建-model_provider">1. 模型构建 (model_provider)</a></li><li class="mg-toc-lvl-3"><a href="#数据加载-train_valid_test_dataloaders_provider">2. 数据加载 (train_valid_test_dataloaders_provider)</a></li><li class="mg-toc-lvl-3"><a href="#数据集创建-datasets_provider">3. 数据集创建 (datasets_provider)</a></li><li class="mg-toc-lvl-3"><a href="#批次数据获取-get_batch">4. 批次数据获取 (get_batch)</a></li><li class="mg-toc-lvl-3"><a href="#位置编码和掩码生成-get_ltor_masks_and_position_ids">5. 位置编码和掩码生成 (get_ltor_masks_and_position_ids)</a></li><li class="mg-toc-lvl-3"><a href="#前向传播-forward_step">6. 前向传播 (forward_step)</a></li><li class="mg-toc-lvl-3"><a href="#损失计算-loss_func">7. 损失计算 (loss_func)</a></li><li class="mg-toc-lvl-3"><a href="#辅助类和函数">8. 辅助类和函数</a></li><li class="mg-toc-lvl-2"><a href="#训练流程总结">训练流程总结</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/%E5%BF%AB%E9%80%9F%E5%85%A5%E9%97%A8/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">快速入门</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/metrics%E6%80%BB%E7%BB%93/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">metrics总结</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
 
-
-
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
-
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
-    }
-</script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
-    </body>
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script></body>
 </html>

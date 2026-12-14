@@ -1,267 +1,137 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content="GRPO 训练排查：策略坍塌 vs 训练崩溃 [!info] TL;DR 核心思想：GRPO 训出问题先分类——策略坍塌（policy collapse，算法层：GRPO 目标函数的内在倾向，什么都没做错也会往那个方向走）和训练崩溃（training crash，工程层：两侧概率不一致、loss mask 写错、bf16 精度不够，是 bug 不是超参问题）是两种病，排查路径完全不同，混着查等于两边都查不干净。 最大收获：排查顺序是固定的——先排工程层（bug 是 0/1 的，能被穷尽排除），排干净再动算法层；且二分法按时间尺度切并不严谨，复杂情况要按信号链四问（前提关系）来切。 一句话方法论：抓崩溃前后各 10~20 条 rollout 人工读——3 分钟完成的分类，读曲线要半小时还可能分错。 监控补篇（第 2 篇，09-01 并入）：GRPO 无 critic，唯一信号来自组内相对优势——信号健康度可直接观测、必须观测。平均熵只是报警器；pass@k 取 k=group size 免费算但有四个缺口，且必须配各自调优的 temperature；题内多样性与跨题可区分度是能反向走的两个量，只测前者会漏掉最典型的”高熵模板化”坍塌——补一个一次前向的检索准确率即可堵上。 信号健康度补篇（第 3 篇，09-02 并入）：50% 零方差报警线是错的——占比是 G 与题集难度的函数，要比对预测基线；clip 上界下界分开计、按 advantage 符号解读；两侧引擎 logprob 差 mean&lt;0.001 健康、&gt;0.01 停训（阈值只适用 mean 不适用 max）；长度爆涨先按对错拆再定性；预警看 ESS ratio，确认看 grad norm。 策略坍塌五条 root cause（第 4 篇，09-02 并入）：σ 归一化不是 bug 也不该一刀切关——单样本权重主要由组内稀罕度而非信号可靠性决定；少数派 advantage 上界 ≈ (G-1)/√G（G=16 时 3.75，不是无限）；Dr.\u00a0GRPO 去 σ 是按各自 σ 缩放不是乘常数（因此同 lr A/B 会误判”方法无效”）；DAPO 动态采样和 Dr.\u00a0GRPO 去 σ 处理不同区间（p=0/1 vs 极端但非零方差），先拆零方差构成（全对/全错）再决定。\n">
-<title>GRPO训练排查：策略坍塌 vs 训练崩溃</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="先分类再动手；先排工程层（0/1 的 bug）再排算法层；降 lr 是诊断不是解释；读 rollout 原文先于读曲线；熵是报警器不是判据；pass@k 用 k=group size 免费算但必须配各自调优的 temperature；题内多样性与跨题可区分度是能反向走的两个量；零方差占比对比预测基线而非固定阈值；上界下 …">
+  <title>GRPO训练排查：策略坍塌 vs 训练崩溃 · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/grpo%E8%AE%AD%E7%BB%83%E6%8E%92%E6%9F%A5%E7%AD%96%E7%95%A5%E5%9D%8D%E5%A1%8C-vs-%E8%AE%AD%E7%BB%83%E5%B4%A9%E6%BA%83/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="GRPO训练排查：策略坍塌 vs 训练崩溃">
+  <meta property="og:description" content="先分类再动手；先排工程层（0/1 的 bug）再排算法层；降 lr 是诊断不是解释；读 rollout 原文先于读曲线；熵是报警器不是判据；pass@k 用 k=group size 免费算但必须配各自调优的 temperature；题内多样性与跨题可区分度是能反向走的两个量；零方差占比对比预测基线而非固定阈值；上界下 …">
+  <meta property="og:url" content="https://blog.vllbc.top/grpo%E8%AE%AD%E7%BB%83%E6%8E%92%E6%9F%A5%E7%AD%96%E7%95%A5%E5%9D%8D%E5%A1%8C-vs-%E8%AE%AD%E7%BB%83%E5%B4%A9%E6%BA%83/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="GRPO训练排查：策略坍塌 vs 训练崩溃">
+  <meta name="twitter:description" content="先分类再动手；先排工程层（0/1 的 bug）再排算法层；降 lr 是诊断不是解释；读 rollout 原文先于读曲线；熵是报警器不是判据；pass@k 用 k=group size 免费算但必须配各自调优的 temperature；题内多样性与跨题可区分度是能反向走的两个量；零方差占比对比预测基线而非固定阈值；上界下 …">
 
-<link rel="canonical" href="https://blog.vllbc.top/grpo%E8%AE%AD%E7%BB%83%E6%8E%92%E6%9F%A5%E7%AD%96%E7%95%A5%E5%9D%8D%E5%A1%8C-vs-%E8%AE%AD%E7%BB%83%E5%B4%A9%E6%BA%83/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="GRPO训练排查：策略坍塌 vs 训练崩溃">
-<meta property='og:description' content="GRPO 训练排查：策略坍塌 vs 训练崩溃 [!info] TL;DR 核心思想：GRPO 训出问题先分类——策略坍塌（policy collapse，算法层：GRPO 目标函数的内在倾向，什么都没做错也会往那个方向走）和训练崩溃（training crash，工程层：两侧概率不一致、loss mask 写错、bf16 精度不够，是 bug 不是超参问题）是两种病，排查路径完全不同，混着查等于两边都查不干净。 最大收获：排查顺序是固定的——先排工程层（bug 是 0/1 的，能被穷尽排除），排干净再动算法层；且二分法按时间尺度切并不严谨，复杂情况要按信号链四问（前提关系）来切。 一句话方法论：抓崩溃前后各 10~20 条 rollout 人工读——3 分钟完成的分类，读曲线要半小时还可能分错。 监控补篇（第 2 篇，09-01 并入）：GRPO 无 critic，唯一信号来自组内相对优势——信号健康度可直接观测、必须观测。平均熵只是报警器；pass@k 取 k=group size 免费算但有四个缺口，且必须配各自调优的 temperature；题内多样性与跨题可区分度是能反向走的两个量，只测前者会漏掉最典型的”高熵模板化”坍塌——补一个一次前向的检索准确率即可堵上。 信号健康度补篇（第 3 篇，09-02 并入）：50% 零方差报警线是错的——占比是 G 与题集难度的函数，要比对预测基线；clip 上界下界分开计、按 advantage 符号解读；两侧引擎 logprob 差 mean&lt;0.001 健康、&gt;0.01 停训（阈值只适用 mean 不适用 max）；长度爆涨先按对错拆再定性；预警看 ESS ratio，确认看 grad norm。 策略坍塌五条 root cause（第 4 篇，09-02 并入）：σ 归一化不是 bug 也不该一刀切关——单样本权重主要由组内稀罕度而非信号可靠性决定；少数派 advantage 上界 ≈ (G-1)/√G（G=16 时 3.75，不是无限）；Dr.\u00a0GRPO 去 σ 是按各自 σ 缩放不是乘常数（因此同 lr A/B 会误判”方法无效”）；DAPO 动态采样和 Dr.\u00a0GRPO 去 σ 处理不同区间（p=0/1 vs 极端但非零方差），先拆零方差构成（全对/全错）再决定。\n">
-<meta property='og:url' content='https://blog.vllbc.top/grpo%E8%AE%AD%E7%BB%83%E6%8E%92%E6%9F%A5%E7%AD%96%E7%95%A5%E5%9D%8D%E5%A1%8C-vs-%E8%AE%AD%E7%BB%83%E5%B4%A9%E6%BA%83/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='Reading' /><meta property='article:tag' content='RLHF' /><meta property='article:tag' content='GRPO' /><meta property='article:tag' content='troubleshooting' /><meta property='article:published_time' content='2026-08-31T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-09-15T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="GRPO训练排查：策略坍塌 vs 训练崩溃">
-<meta name="twitter:description" content="GRPO 训练排查：策略坍塌 vs 训练崩溃 [!info] TL;DR 核心思想：GRPO 训出问题先分类——策略坍塌（policy collapse，算法层：GRPO 目标函数的内在倾向，什么都没做错也会往那个方向走）和训练崩溃（training crash，工程层：两侧概率不一致、loss mask 写错、bf16 精度不够，是 bug 不是超参问题）是两种病，排查路径完全不同，混着查等于两边都查不干净。 最大收获：排查顺序是固定的——先排工程层（bug 是 0/1 的，能被穷尽排除），排干净再动算法层；且二分法按时间尺度切并不严谨，复杂情况要按信号链四问（前提关系）来切。 一句话方法论：抓崩溃前后各 10~20 条 rollout 人工读——3 分钟完成的分类，读曲线要半小时还可能分错。 监控补篇（第 2 篇，09-01 并入）：GRPO 无 critic，唯一信号来自组内相对优势——信号健康度可直接观测、必须观测。平均熵只是报警器；pass@k 取 k=group size 免费算但有四个缺口，且必须配各自调优的 temperature；题内多样性与跨题可区分度是能反向走的两个量，只测前者会漏掉最典型的”高熵模板化”坍塌——补一个一次前向的检索准确率即可堵上。 信号健康度补篇（第 3 篇，09-02 并入）：50% 零方差报警线是错的——占比是 G 与题集难度的函数，要比对预测基线；clip 上界下界分开计、按 advantage 符号解读；两侧引擎 logprob 差 mean&lt;0.001 健康、&gt;0.01 停训（阈值只适用 mean 不适用 max）；长度爆涨先按对错拆再定性；预警看 ESS ratio，确认看 grad norm。 策略坍塌五条 root cause（第 4 篇，09-02 并入）：σ 归一化不是 bug 也不该一刀切关——单样本权重主要由组内稀罕度而非信号可靠性决定；少数派 advantage 上界 ≈ (G-1)/√G（G=16 时 3.75，不是无限）；Dr.\u00a0GRPO 去 σ 是按各自 σ 缩放不是乘常数（因此同 lr A/B 会误判”方法无效”）；DAPO 动态采样和 Dr.\u00a0GRPO 去 σ 处理不同区间（p=0/1 vs 极端但非零方差），先拆零方差构成（全对/全错）再决定。\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/rlhf/" style="background-color: hsl(317, 60%, 84%); color: hsl(317, 60%, 15%);">
-                RLHF
-            </a>
-        
-            
-            
-            
-            <a href="/categories/reading/" style="background-color: hsl(171, 60%, 84%); color: hsl(171, 60%, 15%);">
-                Reading
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/grpo%E8%AE%AD%E7%BB%83%E6%8E%92%E6%9F%A5%E7%AD%96%E7%95%A5%E5%9D%8D%E5%A1%8C-vs-%E8%AE%AD%E7%BB%83%E5%B4%A9%E6%BA%83/">GRPO训练排查：策略坍塌 vs 训练崩溃</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2026-08-31T00:00:00Z'>2026-08-31</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 78 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <h1 id="grpo-训练排查策略坍塌-vs-训练崩溃">GRPO 训练排查：策略坍塌 vs
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--accent"></i>后训练与预训练
+        </span><span class="mg-sep">·</span>
+          <time datetime="2026-08-31">2026.08.31</time><span class="mg-sep">·</span>
+          <span>更新 2026.09.15</span><span class="mg-sep">·</span>
+          <a class="mg-meta-link" href="https://mp.weixin.qq.com/s/4rUkZ02-nTbydwhzy8wAuw" target="_blank" rel="noopener">原文 ↗</a></div><h1 class="mg-article-head__title" id="mg-article-title">GRPO训练排查：策略坍塌 vs 训练崩溃</h1><div class="mg-vr-strip">
+        <span>本篇配有单页交互式精读：<strong>GRPO 训练排查：策略坍塌与训练崩溃的分界</strong></span>
+        <a href="/visual-reading/grpo-training-collapse-debug/">打开交互精读 →</a>
+      </div><details class="mg-key-idea">
+        <summary>核心提要</summary>
+        <div class="mg-key-idea__body">先分类再动手；先排工程层（0/1 的 bug）再排算法层；降 lr 是诊断不是解释；读 rollout 原文先于读曲线；熵是报警器不是判据；pass@k 用 k=group size 免费算但必须配各自调优的 temperature；题内多样性与跨题可区分度是能反向走的两个量；零方差占比对比预测基线而非固定阈值；上界下界 clip 分开计；两侧 logprob 差看 mean 不看 max；预警看 ESS 确认看 grad norm；σ 归一化按组内稀罕度而非信号可靠性缩放少数派权重（无偏 std 上界 ≈ (G-1)/√G，G=16 时 3.75）；Dr. GRPO 去 σ 是按各自 σ 缩放不是乘常数；动态采样与去 σ 处理不同 group 区间；默认 [0.8,1.2] 在 log 空间不对称（下侧多 ~22%）；低概率 token 撞上界是 softmax 局部几何必然；clip 命中梯度归零需 ratio 与 advantage 方向一致；熵下降不能单独作为调 clip 的依据（要配随机 reward 基线）；训练崩溃按&#34;前一层不通过后一层没解释意义&#34;分层查；首查 1 步概率一致性（A/B/C 两次训练侧 &#43; 一次推理侧），未训先撞 clip 必停训修口径；梯度累积等价性是&#34;普通 NLL 能否到参&#34;的反推底线；log-ratio clamp 必须在 exp 之前（先 exp 后 clamp 反向 0×Inf=NaN）；4 种 clip/clamp 不能凭数值猜作用位置；改超参前先存故障证据&#43;回滚到相互匹配的 model&#43;optimizer checkpoint</div>
+      </details></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <h1 id="grpo-训练排查策略坍塌-vs-训练崩溃">GRPO 训练排查：策略坍塌 vs
 训练崩溃</h1>
-<blockquote>
-<p>[!info] TL;DR <strong>核心思想</strong>：GRPO
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+TL;DR
+</div><div class="mg-callout__body">
+<p><strong>核心思想</strong>：GRPO
 训出问题先分类——<strong>策略坍塌</strong>（policy collapse，算法层：GRPO
 目标函数的内在倾向，什么都没做错也会往那个方向走）和<strong>训练崩溃</strong>（training
 crash，工程层：两侧概率不一致、loss mask 写错、bf16 精度不够，是 bug
-不是超参问题）是两种病，排查路径完全不同，混着查等于两边都查不干净。
+不是超参问题）是两种病，排查路径完全不同，混着查等于两边都查不干净。<br />
 <strong>最大收获</strong>：排查顺序是固定的——<strong>先排工程层</strong>（bug
 是 0/1
-的，能被穷尽排除），排干净再动算法层；且二分法按时间尺度切并不严谨，复杂情况要按<strong>信号链四问</strong>（前提关系）来切。
+的，能被穷尽排除），排干净再动算法层；且二分法按时间尺度切并不严谨，复杂情况要按<strong>信号链四问</strong>（前提关系）来切。<br />
 <strong>一句话方法论</strong>：抓崩溃前后各 10~20 条 rollout
-<strong>人工读</strong>——3 分钟完成的分类，读曲线要半小时还可能分错。
+<strong>人工读</strong>——3
+分钟完成的分类，读曲线要半小时还可能分错。<br />
 <strong>监控补篇（第 2 篇，09-01 并入）</strong>：GRPO 无
 critic，唯一信号来自组内相对优势——<strong>信号健康度可直接观测、必须观测</strong>。平均熵只是报警器；pass@k
 取 k=group size 免费算但有四个缺口，且必须配各自调优的
-temperature；<strong>题内多样性与跨题可区分度是能反向走的两个量</strong>，只测前者会漏掉最典型的”高熵模板化”坍塌——补一个一次前向的检索准确率即可堵上。
+temperature；<strong>题内多样性与跨题可区分度是能反向走的两个量</strong>，只测前者会漏掉最典型的”高熵模板化”坍塌——补一个一次前向的检索准确率即可堵上。<br />
 <strong>信号健康度补篇（第 3 篇，09-02 并入）</strong>：50%
 零方差报警线是错的——占比是 G 与题集难度的函数，要比对预测基线；clip
 上界下界分开计、按 advantage 符号解读；两侧引擎 logprob 差 mean&lt;0.001
 健康、&gt;0.01 停训（阈值只适用 mean 不适用
 max）；长度爆涨先按对错拆再定性；<strong>预警看 ESS ratio，确认看 grad
-norm</strong>。 <strong>策略坍塌五条 root cause（第 4 篇，09-02
-并入）</strong>：σ 归一化不是 bug
+norm</strong>。<br />
+<strong>策略坍塌五条 root cause（第 4 篇，09-02 并入）</strong>：σ
+归一化不是 bug
 也不该一刀切关——<strong>单样本权重主要由组内稀罕度而非信号可靠性决定</strong>；少数派
 advantage 上界 ≈ (G-1)/√G（G=16 时 3.75，不是无限）；Dr. GRPO 去 σ
 是按各自 σ 缩放不是乘常数（因此同 lr A/B 会误判”方法无效”）；DAPO
@@ -309,7 +179,7 @@ P95/P99、upper/lower clip fraction，按形状分流（grad clip 每步都中 =
 根因未解；checkpoint 恢复即崩 = 回到更早且匹配的 checkpoint
 重放）。面试信号：候选人说”先要最后正常 step / 第一异常 batch / 原始
 rollout / ratio / mask”才像真排过；上来就读 lr 和 KL 是看板习惯。</p>
-</blockquote>
+</div></aside>
 <p>原文：刘明（LLMCat，亚马逊高级数据科学家）“LLM
 面试官笔记”系列。本笔记覆盖第 1 篇《如何排查 GRPO 训练问题》（<a
 href="https://mp.weixin.qq.com/s/4rUkZ02-nTbydwhzy8wAuw">公众号</a> ｜
@@ -475,13 +345,14 @@ type="checkbox" />[[#信号健康度组小结：按一条顺序看|观看顺序�
     F --&gt; G[&quot;② reward 在测我以为的东西吗&quot;]
     G --&gt; H[&quot;③ 几条样本在决定更新&quot;]
     H --&gt; I[&quot;④ 策略还在看题吗&quot;]</code></pre>
-<blockquote>
-<p>[!note]- 为什么顺序是”先工程、后算法”？
-工程层问题<strong>要么有要么没有</strong>（0/1），适合快速穷尽排除；策略坍塌是
+<details class="mg-callout mg-callout--note"><summary class="mg-callout__head">
+为什么顺序是”先工程、后算法”？
+</summary><div class="mg-callout__body">
+<p>工程层问题<strong>要么有要么没有</strong>（0/1），适合快速穷尽排除；策略坍塌是
 GRPO
 目标函数的内在倾向——“你什么都没做错，它也会往那个方向走”，不存在”修好”一说，只能设计上缓解。混着查
 = 两边都查不干净。</p>
-</blockquote>
+</div></details>
 <h2 id="排查前的三个基础要求">排查前的三个基础要求</h2>
 <p>不管从哪个角度切入排查，真正要关心的是三件事：</p>
 <ol type="1">
@@ -493,7 +364,7 @@ XXPO）不是专业做法——每个 trick
 都有适用前提，叠在一起用，连哪个在起作用都分不出来。</li>
 </ol>
 <h2 id="二分法策略坍塌-vs-训练崩溃">二分法：策略坍塌 vs 训练崩溃</h2>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 13%" />
 <col style="width: 44%" />
@@ -538,7 +409,7 @@ XXPO）不是专业做法——每个 trick
 <td>查 logprob 一致性、查 mask、查精度</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>训练崩溃这类问题<strong>调超参永远调不好</strong>——它压根不是超参问题，而是
 bug。</p>
 <h2 id="二分法的边界转化与信号链">二分法的边界：转化与信号链</h2>
@@ -551,18 +422,20 @@ reward 设计、一批数据被反复用多轮——这些也不是纯算法问�
 <p>所以排查姿态要变：不是”确定它是哪类”，而是<strong>先按训练崩溃去查工程，排除干净之后才轮到策略坍塌类</strong>。面试中能主动指出这两类会互相转化，是很大的加分项。</p>
 <h3 id="时间尺度-root-cause">时间尺度 ≠ root cause</h3>
 <p>“渐进 vs 突发”和”算法层 vs 工程层”<strong>并不一一对应</strong>：</p>
-<blockquote>
-<p>[!example]- 两个反例（表象与病根错位） <strong>反例
+<details class="mg-callout mg-callout--example"><summary class="mg-callout__head">
+两个反例（表象与病根错位）
+</summary><div class="mg-callout__body">
+<p><strong>反例
 1：有效样本数退化</strong>——渐进式（几十步的过程），符合策略坍塌”渐进 +
 中后期”的表象，但病根在工程/系统层（异步、数据陈旧）。要查的是工程层，不是优化目标。</p>
 <p><strong>反例 2：多轮工具调用崩溃</strong>——属于训练崩溃，表现为突发
 grad norm
 爆炸，但病根在信号设计：工具返回的内容把分布带偏、逐轮复合。不是 mask
 或精度问题。</p>
-</blockquote>
+</div></details>
 <h3 id="进阶切法信号链四问">进阶切法：信号链四问</h3>
 <p>按<strong>信号链</strong>区分，四层之间是<strong>前提关系</strong>，不是并列关系：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 10%" />
 <col style="width: 20%" />
@@ -603,7 +476,7 @@ grad norm
 <td>——</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>这个切分给出了二分法给不出的<strong>依赖结构</strong>——因为”渐进和突发”之间没有前提关系。多数情况二分法够用；复杂情况按四问切。</p>
 <h2 id="最常见的错误排查降-lr">最常见的错误排查：降 lr</h2>
 <p>缺经验的候选人标准回答：“训练崩溃之后，把 lr 从 xxx 降到 yyy
@@ -616,13 +489,15 @@ step，你会<strong>以为问题解决了</strong>。这不是修好，是把�
 <li>同类回答：加大 grad clip 力度、拉长 warmup、翻倍 batch
 size——都能让曲线变好看，因为都在降低单步实际更新量。</li>
 </ul>
-<blockquote>
-<p>[!warning] 判断标准 修复手段是「让每一个 step 走得更小」→
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+判断标准
+</div><div class="mg-callout__body">
+<p>修复手段是「让每一个 step 走得更小」→
 大概率没定位到根因，只是把它<strong>稀释</strong>了。</p>
 <p>但降 lr
 当<strong>诊断手段</strong>完全没问题：这是个合理的二分实验——信任域问题随
 lr 线性缓解，bug 不会。</p>
-</blockquote>
+</div></aside>
 <h2 id="快速判断读-rollout-原文">快速判断：读 rollout 原文</h2>
 <p>抓崩溃前后各 10~20 条
 rollout，人工一条条读。三类问题在原文里一眼可见：</p>
@@ -649,17 +524,19 @@ hacking</strong>：结构完整、格式漂亮，但内容在绕开真正的任�
 </ol>
 <h2 id="策略坍塌的五条-root-cause系列第-4-篇除以-σ">策略坍塌的五条 root
 cause（系列第 4 篇）：除以 σ</h2>
-<blockquote>
-<p>[!info] 第 4 篇核心 上一篇里”训练 reward 涨、pass@1 涨但 pass@16 跌破
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+第 4 篇核心
+</div><div class="mg-callout__body">
+<p>上一篇里”训练 reward 涨、pass@1 涨但 pass@16 跌破
 base”——这是策略坍塌的典型现象。本篇追其中一个具体问题：<strong>一组回答已经打完分，这些分数是怎么变成更新权重的？</strong>
 主线分析 σ 归一化（GRPO 默认 advantage 公式里的除以
 σ）具体改变了什么、代价是什么。</p>
 <p>五条 root cause
 对应训练流程的不同环节、破坏不同东西：<strong>不要看到坍塌就直接上
 clip-higher</strong>——改错地方等于白改。</p>
-</blockquote>
+</div></aside>
 <h3 id="一先确定问题发生在哪一步">一、先确定问题发生在哪一步</h3>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -699,7 +576,7 @@ clip-higher</strong>——改错地方等于白改。</p>
 <td>当前策略已变，却反复学旧策略的产物</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>reward 已让多数 group 没方差时问题在 clip 之前；ratio
 混进陈旧数据时单改 σ 也解决不了。本篇主线是第二行：reward
 已有高低之分，但<strong>经过组内标准化后，更新权重是否符合我们对信号可靠性的判断</strong>。σ
@@ -721,7 +598,7 @@ reward 噪声</strong>。</p>
 <p>除以 σ 后整体放大：每条正确 = +0.1/0.3 ≈ +0.33；唯一错误 = −0.9/0.3 =
 −3.00。少数派拿到最大绝对权重。</p>
 <p>不同 p 下的放大（用总体 σ，便于观察）：</p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>组内正确率 p</th>
@@ -750,7 +627,7 @@ reward 噪声</strong>。</p>
 <td>少数的正确回答</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <figure>
 <img
 src="https://cdn.jsdelivr.net/gh/vllbc/img4blog//image/Pasted%20image%2020260907171231.jpg"
@@ -799,12 +676,14 @@ class="math inline">\(\sqrt{G-1}\)</span>。</li>
 同样很小时除以之后仍可能得到接近 3 的 advantage。多个 reward
 加权后，正确性得分全相同时，<strong>最后一点方差可能只来自标点/长度/某个弱
 reward 分项</strong>——σ 归一化仍把它扩展成正常强度信号。</p>
-<blockquote>
-<p>[!warning] 真正该监控的两件事 ① 标准化后的 advantage 有多大； ②
-标准化<strong>之前</strong>的 reward range、σ、以及各 reward
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+真正该监控的两件事
+</div><div class="mg-callout__body">
+<p>① 标准化后的 advantage 有多大；<br />
+② 标准化<strong>之前</strong>的 reward range、σ、以及各 reward
 分项的方差。</p>
 <p>只看前者，看不出模型正在追逐一丁点分数噪声。</p>
-</blockquote>
+</div></aside>
 <h3 id="三去掉-σ-的本质dr.-grpo">三、去掉 σ 的本质（Dr. GRPO）</h3>
 <p>Dr. GRPO：advantage 只减组均值、不除以 σ——<span
 class="math inline">\(A_i = r_i - \mu\)</span>，落在 <span
@@ -833,13 +712,18 @@ class="math inline">\(A_{错} = -0.9\)</span>，权重从 ±0.33 / ±3.00 回到
 <li>去掉 σ 的 run
 学得慢，看上去像方法无效，<strong>其实一部分只是整体更新变弱了</strong>。</li>
 </ul>
-<blockquote>
-<p>[!tip] 至少跑三条对照曲线 1. 原始 σ 归一化； 2. 去掉 σ，保持原 lr；
-3. 去掉 σ，<strong>同时按观测到的平均 σ 适当补偿 lr</strong>。</p>
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+至少跑三条对照曲线
+</div><div class="mg-callout__body">
+<ol type="1">
+<li>原始 σ 归一化；</li>
+<li>去掉 σ，保持原 lr；</li>
+<li>去掉 σ，<strong>同时按观测到的平均 σ 适当补偿 lr</strong>。</li>
+</ol>
 <p>第三条不是机械地乘常数——全局 lr 无法完全抵消每个 group 不同的
 σ。这条对照只帮<strong>分离”权重结构变了”与”整体步子变小了”</strong>两个效应；具体补多少仍要结合
 grad norm、KL、实际参数更新量判断。</p>
-</blockquote>
+</div></aside>
 <h4 id="σ-归一化的价值">3.1 σ 归一化的价值</h4>
 <p>归一化在做<strong>逐 prompt 的自适应缩放</strong>：不管原始分差是
 0.001 还是 1，都尽量换算到相近尺度，让不同 prompt
@@ -903,12 +787,14 @@ prompt 分布已经变了</strong>。</p>
 <p>更麻烦的是：动态采样让 batch 表面一直满着，<strong>看不出底层有效
 prompt
 池正在缩小</strong>。需要单独保留一个<strong>已掌握题目的回归集</strong>，定期检查简单能力是否退化。</p>
-<blockquote>
-<p>[!note]- 作者自承 “我个人通过机制推断，我自己其实没有复现出来过’训练
-reward 上涨、简单集准确率同步下降’的完整曲线。正是因为训练 batch
+<details class="mg-callout mg-callout--note"><summary class="mg-callout__head">
+作者自承
+</summary><div class="mg-callout__body">
+<p>“我个人通过机制推断，我自己其实没有复现出来过’训练 reward
+上涨、简单集准确率同步下降’的完整曲线。正是因为训练 batch
 看不见被过滤的简单题，所以我们才需要额外回归集来验证，而不是直接把退化当成既定事实。”</p>
 <p>几十道题的小回归集只能做报警器，不能做精确量尺——样本太少时几个点的上下波动未必有意义。</p>
-</blockquote>
+</div></details>
 <h4 id="零方差很多时先分清是全对还是全错">4.4
 零方差很多时，先分清是全对还是全错</h4>
 <p>相同零方差占比，处理方向可能完全相反：</p>
@@ -926,7 +812,7 @@ group 需要反方向的对照样本，不能注入同样的满分。</p>
 <h3 id="五去掉-σ-和过滤零方差组怎么配合">五、去掉 σ
 和过滤零方差组怎么配合</h3>
 <p>两个方法常被说成同一问题的两种解法，<strong>其实处理不同区域</strong>：</p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th>group 状态</th>
@@ -951,7 +837,7 @@ group 需要反方向的对照样本，不能注入同样的满分。</p>
 <td>通常不命中</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <figure>
 <img
 src="https://cdn.jsdelivr.net/gh/vllbc/img4blog//image/Pasted%20image%2020260907171232.jpg"
@@ -968,16 +854,19 @@ alt="两个手段解决的是不同区间：去掉 σ 与过滤零方差组互�
 </ul>
 <p>DAPO 选动态采样、Dr. GRPO 选去掉
 σ——<strong>不是对同一个开关意见相反，而是瞄准两个不同的失效区间</strong>。</p>
-<blockquote>
-<p>[!tip] 实践落地顺序 1. 先统计零方差 group
-的构成：全对多少、全错多少； 2. 再看非零方差 group
-的正确率分布，是否大量集中在 0.1、0.9 两端； 3. 全对多 →
-优先调数据难度；全错多 → 先检查验证器和 base 能力； 4. 两端但非零方差的
-group 多 → A/B 去掉 σ，并同时做 lr 补偿对照； 5.
-确实需要动态采样时，同时监控额外生成成本和简单题回归集。</p>
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+实践落地顺序
+</div><div class="mg-callout__body">
+<ol type="1">
+<li>先统计零方差 group 的构成：全对多少、全错多少；</li>
+<li>再看非零方差 group 的正确率分布，是否大量集中在 0.1、0.9 两端；</li>
+<li>全对多 → 优先调数据难度；全错多 → 先检查验证器和 base 能力；</li>
+<li>两端但非零方差的 group 多 → A/B 去掉 σ，并同时做 lr 补偿对照；</li>
+<li>确实需要动态采样时，同时监控额外生成成本和简单题回归集。</li>
+</ol>
 <p>面试追问这个组合很常见——能说清”p=0/1 时去掉 σ 没用、p≈1
 时过滤没用”，比背方法名更能说明候选人理解了实现。</p>
-</blockquote>
+</div></aside>
 <h3 id="六脱敏实验记录">六、脱敏实验记录</h3>
 <blockquote>
 <p>“我有一次观察到明显的坍塌。下一轮同时做了三项修改：刷新参考策略、减小
@@ -1018,17 +907,19 @@ advantage。监控<strong>必须同时看标准化前</strong>的 reward range /
 id="clip-的不对称与稀有-token系列第-5-篇为什么低概率-token-更容易撞上界">clip
 的不对称与稀有 token（系列第 5 篇）：为什么低概率 token
 更容易撞上界</h2>
-<blockquote>
-<p>[!info] 第 5 篇核心 默认 clip 区间 [0.8, 1.2] 在数值上看似对称，在
-log 空间却<strong>不对称</strong>——下侧宽度
-(<code>log 0.8 ≈ -0.223</code>) 比上侧 (<code>log 1.2 ≈ +0.182</code>)
-多 ~22%；更要紧的是这与<strong>低概率 token
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+第 5 篇核心
+</div><div class="mg-callout__body">
+<p>默认 clip 区间 [0.8, 1.2] 在数值上看似对称，在 log
+空间却<strong>不对称</strong>——下侧宽度 (<code>log 0.8 ≈ -0.223</code>)
+比上侧 (<code>log 1.2 ≈ +0.182</code>) 多
+~22%；更要紧的是这与<strong>低概率 token
 的几何形态</strong>叠加在一起：低概率 token
 对更新更敏感，先撞的不是”对称侧”而是 softmax
 局部几何规定的那一侧。修法不是”开紧/松”，是<strong>调几何</strong>。同时提醒：<strong>熵在下降本身不能作为调
 clip 的依据</strong>——必须配随机 reward
 基线对照，否则容易把熵的自然衰减误判为 clip 过紧。</p>
-</blockquote>
+</div></aside>
 <h3 id="一clip-到底在裁什么">一、clip 到底在裁什么</h3>
 <p>GRPO 的重要性比 <span
 class="math inline">\(r_t(\theta)=\frac{\pi_\theta(a_t|s_t)}{\pi_{\theta_{\text{old}}}(a_t|s_t)}\)</span>，clip
@@ -1116,8 +1007,10 @@ A_t\)</span>（负得更小）</td>
 </tr>
 </tbody>
 </table>
-<blockquote>
-<p>[!warning] 关键修正 <strong>clip
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+关键修正
+</div><div class="mg-callout__body">
+<p><strong>clip
 命中梯度不会归零</strong>——只是上限用区间端点代替。真正梯度归零要
 <code>min</code> 取到的项<strong>作为常数</strong>对待——这只在 <span
 class="math inline">\(r_t\)</span>
@@ -1139,7 +1032,7 @@ A_t\)</span> 替代，<strong>梯度照算</strong></li>
 class="math inline">\(r_t &gt; 1.2\)</span>（第 4
 行）：未裁剪项更大，“clip 限制”被绕开，<strong>梯度照算</strong></li>
 </ul>
-</blockquote>
+</div></aside>
 <p>把”上界/下界被裁”理解为”概率被绑死”是错的——<code>min</code>
 的非对称性意味着 clip
 实际只在<strong>期望方向与运动方向相反</strong>时起作用。这也是为什么很多实现报告
@@ -1185,7 +1078,7 @@ log 空间就是”下宽上窄”，下界更难命中（ratio 需下降 22% �
 \log(1+\varepsilon_{\text{high}})\]</span></p>
 <p><span class="math display">\[\Rightarrow \varepsilon_{\text{high}} =
 \frac{\varepsilon_{\text{low}}}{1-\varepsilon_{\text{low}}}\]</span></p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -1221,7 +1114,7 @@ class="math inline">\(\varepsilon_{\text{high}}\)</span></th>
 <td>[0.68, 1.471]</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>DAPO 的 [0.72, 1.389] 不是 0.28
 对称点而是<strong>经验选</strong>——作者说”为防止熵坍塌扩了上界”，是有意保留的几何不对称。</p>
 <h3 id="二低概率-token-为什么更容易撞上界">二、低概率 token
@@ -1236,7 +1129,7 @@ class="math inline">\(\varepsilon_{\text{high}}\)</span></th>
 <p><span class="math display">\[\log r_t \approx \log
 \pi_\theta(a_t|s_t) - \log \pi_{\theta_{\text{old}}}(a_t|s_t) \approx
 (1-p_t) \cdot \eta \cdot \|\nabla\|^2\]</span></p>
-<div class="table-wrapper"><table>
+<table>
 <thead>
 <tr>
 <th><span class="math inline">\(p_t\)</span></th>
@@ -1266,7 +1159,7 @@ class="math inline">\(\varepsilon_{\text{high}}\)</span></th>
 <td>已稳定</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p><strong>直觉</strong>：softmax 概率低的 token 对 logits
 变化<strong>敏感</strong>——一个微小梯度就能把它推过 clip 边界。概率高的
 token
@@ -1287,7 +1180,7 @@ e^\delta}{p\, e^\delta + (1-p)} = \frac{p}{p +
 (1-p)\,e^{-\delta}}\]</span></p>
 <p>这个函数在 <span class="math inline">\(p\)</span> 小、<span
 class="math inline">\(\delta &gt; 0\)</span> 时迅速超过 1.2：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 25%" />
@@ -1329,14 +1222,16 @@ class="math inline">\(\delta &gt; 0\)</span> 时迅速超过 1.2：</p>
 <td><span class="math inline">\(r \approx 1.05\)</span></td>
 </tr>
 </tbody>
-</table></div>
-<blockquote>
-<p>[!tip] 一句话总结 <strong>clip 上界被撞 = 低概率 token + 正 advantage
-+ 同号更新</strong>——三个条件都要满足。前两个是数据/算法给的，第三个由
+</table>
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+一句话总结
+</div><div class="mg-callout__body">
+<p><strong>clip 上界被撞 = 低概率 token + 正 advantage +
+同号更新</strong>——三个条件都要满足。前两个是数据/算法给的，第三个由
 logits 局部曲率决定。低概率 token + 正 advantage 在 GRPO
 中<strong>系统性频繁</strong>（少数派 token
 通常是新出现的解法），所以”撞上界”几乎是个<strong>结构性现象</strong>，不是偶发。</p>
-</blockquote>
+</div></aside>
 <h4 id="被上界裁掉的-token-概率低能说明什么">2.2 被上界裁掉的 token
 概率低，能说明什么</h4>
 <p>被上界裁掉意味着：</p>
@@ -1422,13 +1317,14 @@ A_t\)</span>），<strong>梯度照算</strong>（被允许继续加）</li>
 反方向走</strong>（反方向走本身对 loss 是有利的——<code>min</code>
 取更小的 <span class="math inline">\(r_t
 A_t\)</span>，未裁剪项本来就更小，clip 不会更小）。</p>
-<blockquote>
-<p>[!warning] clip 命中方向 简化为：<strong>clip 截断与 <span
-class="math inline">\(A_t\)</span> 同号的 ratio
-极端</strong>——想涨不让涨太多，想跌不让跌太多。不会截断 ratio 与 <span
-class="math inline">\(A_t\)</span> 异号的极端（那是 loss
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+clip 命中方向
+</div><div class="mg-callout__body">
+<p>简化为：<strong>clip 截断与 <span class="math inline">\(A_t\)</span>
+同号的 ratio 极端</strong>——想涨不让涨太多，想跌不让跌太多。不会截断
+ratio 与 <span class="math inline">\(A_t\)</span> 异号的极端（那是 loss
 主动选的小项）。</p>
-</blockquote>
+</div></aside>
 <h3 id="五如何调整上下界">五、如何调整上下界</h3>
 <p>调整 clip 不是”开紧”或”松”，是<strong>调几何</strong>：</p>
 <h4 id="调成几何对称">5.1 调成几何对称</h4>
@@ -1480,12 +1376,13 @@ rollout 数据，reward
 随机打乱（破掉相关性但保留分布），看熵下降曲线。如果随机 reward
 下熵也在类似速率下降，说明熵下降<strong>不归因于 clip
 设置</strong>；只有”真 reward 下熵降速明显更快”才有调 clip 的依据。</p>
-<blockquote>
-<p>[!tip] 实战做法 在训练脚本里同时跑一组
-<code>random_reward_baseline</code>——同一个 prompt 同一组回答，reward
-随机打乱。两条熵曲线对比：差距 = clip 与 reward 的耦合效应；平行 =
-熵下降是熵本身的演化。</p>
-</blockquote>
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+实战做法
+</div><div class="mg-callout__body">
+<p>在训练脚本里同时跑一组 <code>random_reward_baseline</code>——同一个
+prompt 同一组回答，reward 随机打乱。两条熵曲线对比：差距 = clip 与
+reward 的耦合效应；平行 = 熵下降是熵本身的演化。</p>
+</div></aside>
 <h3 id="七截断样本-vs-clip">七、截断样本 vs clip</h3>
 <p>容易混淆的两个机制：</p>
 <ul>
@@ -1548,16 +1445,17 @@ prompt 内 mask 与否不影响 advantage</li>
 <h2
 id="训练崩溃的分层排查系列第-6-篇从便宜的-01-检查开始">训练崩溃的分层排查（系列第
 6 篇）：从便宜的 0/1 检查开始</h2>
-<blockquote>
-<p>[!info] 第 6 篇核心
-前面几篇（1、4、5）讲<strong>策略坍塌</strong>——reward
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+第 6 篇核心
+</div><div class="mg-callout__body">
+<p>前面几篇（1、4、5）讲<strong>策略坍塌</strong>——reward
 可能还在涨，但回答逐渐变单一，是算法层”目标函数的内在倾向”，什么都没做错也会往那个方向走。这一篇讲<strong>训练崩溃</strong>——另一种更突然的故障，是工程层
 0/1 的 bug（概率口径不一致、mask 写错、数值精度不够、optimizer state
 不匹配），<strong>没有”更合适的学习率”，只有写对和写错</strong>。常见表现：reward
 断崖 → 0；KL/grad norm/ratio 突然跳高；输出变复读/乱码/截断；loss/梯度出
 NaN/Inf；从某 checkpoint
 继续训练又在相似位置崩。<strong>最浪费时间的做法是立刻扫学习率</strong>——崩溃的根因通常在概率、mask、数值路径上。</p>
-</blockquote>
+</div></aside>
 <p>![<a
 href="https://cdn.jsdelivr.net/gh/vllbc/img4blog//image/Pasted%20image%2020260915092949.jpg">Pasted
 image 20260915092949.jpg</a>]</p>
@@ -1601,7 +1499,7 @@ step”</h3>
 <li>batch ID、随机种子、checkpoint 和 optimizer state</li>
 </ul>
 <p>然后<strong>先读二十条左右的原始输出</strong>，不要急着看均值。直接现象到优先排查点的快速映射：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 50%" />
 <col style="width: 50%" />
@@ -1634,7 +1532,7 @@ step”</h3>
 <td>梯度管线、精度或优化器（第 1.5 / 3 / 4 步）</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>如果可以复现，再做一次最重要的区分：</p>
 <ul>
 <li><strong>同一个 batch 每次都在同一位置失败</strong> →
@@ -1644,10 +1542,11 @@ step”</h3>
 <li><strong>失败位置完全随机</strong> →
 再考虑异步权重同步、未初始化值、非确定 kernel 或硬件问题</li>
 </ul>
-<blockquote>
-<p>[!tip] 这一步的目标
-不是马上找到根因，而是把”整个训练坏了”<strong>缩小成一个可以反复重放的最小故障窗口</strong>——有了这个窗口，才能做控制变量实验（改一个变量、重放、比较），否则每跑一次都是噪音。</p>
-</blockquote>
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+这一步的目标
+</div><div class="mg-callout__body">
+<p>不是马上找到根因，而是把”整个训练坏了”<strong>缩小成一个可以反复重放的最小故障窗口</strong>——有了这个窗口，才能做控制变量实验（改一个变量、重放、比较），否则每跑一次都是噪音。</p>
+</div></aside>
 <h3 id="一第-1-步先证明新旧概率可以比较">一、第 1
 步：先证明新旧概率可以比较</h3>
 <p>GRPO/PPO 的重要性比</p>
@@ -1693,9 +1592,10 @@ logprob</strong>；接口只能返回处理后值时，必须单独记下这些�
 位置、序列长度、常见/低频 token
 拆分。<strong>不要只看平均值</strong>——少数异常 token 才可能是 ratio
 和梯度爆炸的起点。</p>
-<blockquote>
-<p>[!warning] 不要照抄全行业阈值 先在确认干净的配置上量出
-baseline，再看故障 run
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+不要照抄全行业阈值
+</div><div class="mg-callout__body">
+<p>先在确认干净的配置上量出 baseline，再看故障 run
 是否明显偏离。这里有两个<strong>不同</strong>的判据：</p>
 <ul>
 <li><strong>A vs B</strong>：参数和实现都没变，<span
@@ -1710,7 +1610,7 @@ clip</strong></li>
 <p>权重完全没变时，实现差异不能被训练目标误认为一次明显的策略更新；<strong>如果尚未训练，ratio
 就已经大面积撞 clip，应先停止调参并修正概率口径</strong>。</p>
 </blockquote>
-</blockquote>
+</div></aside>
 <h4 id="权重同步不能只看调用成功">1.2 权重同步不能只看”调用成功”</h4>
 <p>很多同步问题不会报错。建议至少增加三类检查：</p>
 <ul>
@@ -1722,12 +1622,14 @@ logits</strong>，再检查同步后的推理侧是否接近</li>
 元数据</strong>，训练时确认 old logprob
 确实来自该版本，并限制数据陈旧程度</li>
 </ul>
-<blockquote>
-<p>[!warning] 不要走极端 不能”只要版本不同就拒绝”——PPO/GRPO
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+不要走极端
+</div><div class="mg-callout__body">
+<p>不能”只要版本不同就拒绝”——PPO/GRPO
 本来就允许当前策略和生成数据的旧策略不同，否则也不需要 importance
 ratio。真正要拒绝的是<strong>版本来源不明、old logprob
 与生成权重对不上、或者超过系统允许陈旧范围</strong>的数据。</p>
-</blockquote>
+</div></aside>
 <p><strong>LoRA merge、共享输入输出
 embedding、分片参数、量化副本</strong>尤其容易出现”流程执行了，但某部分权重没更新”的情况。</p>
 <h3 id="二第-1.5-步验证梯度加工流水线">二、第 1.5
@@ -1769,11 +1671,13 @@ norm 恰好差 accumulation steps / world size / 有效 token
 数这类整数倍，通常就是缩放或归约写错了</strong>。</p>
 <h4 id="用简单目标测试梯度能否到达参数">2.2
 用简单目标测试”梯度能否到达参数”</h4>
-<blockquote>
-<p>[!warning] 常用但不稳妥的测试 “拿几条 RL 样本，要求 PPO loss 降到
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+常用但不稳妥的测试
+</div><div class="mg-callout__body">
+<p>“拿几条 RL 样本，要求 PPO loss 降到
 0”——<strong>不是稳妥的通用测试</strong>，因为 clip
 本来就会让一部分样本提前进入零梯度区。</p>
-</blockquote>
+</div></aside>
 <p>更干净的办法是<strong>暂时绕开 reward、ratio 和
 clip</strong>，用一个小的确定性监督目标：</p>
 <ul>
@@ -1931,7 +1835,7 @@ exp → 梯度仍有限。<strong>这个 clamp
 </blockquote>
 <h4 id="几种限制不要混在一起">4.3 几种”限制”不要混在一起</h4>
 <p>不同代码库里可能出现下面几类限制，<strong>作用位置和目的完全不同</strong>：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 25%" />
@@ -1974,12 +1878,13 @@ class="math inline">\((1-\varepsilon_{\text{low}},
 <td>仅采用该算法时出现</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>标准 PPO/GRPO
 不一定包含后两项；看到配置名时，应<strong>先确认公式和作用位置，不能只根据名字猜实现</strong>。</p>
-<blockquote>
-<p>[!warning] 数值”长得像”不能判断是哪一种 不能通过”参数值看起来像
-0.2、2 或
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+数值”长得像”不能判断是哪一种
+</div><div class="mg-callout__body">
+<p>不能通过”参数值看起来像 0.2、2 或
 20”来判断它属于哪一种，<strong>必须看它作用在计算图的哪个位置</strong>。</p>
 <p>举例：把 numerical clamp 误设成 <span class="math inline">\(\Delta
 \log p \in [-0.2, 0.2]\)</span>，<strong>等价于提前把 ratio 压进 <span
@@ -1992,7 +1897,7 @@ advantage 符号</strong>。这样会在 PPO objective
 指数溢出边界，更不是需要全行业统一遵守的常数——<strong>选择多宽要结合
 dtype、实现、正常 log-ratio
 分布和监控</strong>；关键是它不应成为日常限制策略更新的主要机制。</p>
-</blockquote>
+</div></aside>
 <h4 id="不要用-logsoftmaxx-eps-掩盖问题">4.4 不要用
 <code>log(softmax(x) + eps)</code> 掩盖问题</h4>
 <p>在正常数值范围内，数值稳定的 log-softmax 会<strong>直接计算
@@ -2038,7 +1943,7 @@ accumulation、优化器、advantage
 <li>rollout 被重复训练了多少个 epoch</li>
 </ul>
 <p>几种常见形状及下一步：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -2079,12 +1984,14 @@ accumulation、优化器、advantage
 checkpoint，重放相同数据</td>
 </tr>
 </tbody>
-</table></div>
-<blockquote>
-<p>[!tip] grad clip 的定位 通常可以把 grad clip
+</table>
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+grad clip 的定位
+</div><div class="mg-callout__body">
+<p>通常可以把 grad clip
 作为最后一道保护，但<strong>它不是算法成立的必要条件，也不能保证更新方向正确</strong>。<strong>如果每一步都靠
 grad clip 才不爆，说明根因还没有解决</strong>。</p>
-</blockquote>
+</div></aside>
 <h4 id="回滚时把故障证据一起留下">5.2 回滚时把故障证据一起留下</h4>
 <p>更稳妥的回滚流程是：</p>
 <ol type="1">
@@ -2161,7 +2068,7 @@ reward hacking。</p>
 <h3
 id="六把整套排查压缩成一张决策表">六、把整套排查压缩成一张决策表</h3>
 <p>拿到一个崩溃 run 时，可以按下面的结果直接分流：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -2207,13 +2114,14 @@ id="六把整套排查压缩成一张决策表">六、把整套排查压缩成�
 <td>重放并拆样本</td>
 </tr>
 </tbody>
-</table></div>
-<blockquote>
-<p>[!tip] 决策表不是为了让 debug 整齐
-这张表的目的是<strong>避免跨层解释</strong>——概率计算没通过时，不解释
+</table>
+<aside class="mg-callout mg-callout--tip"><div class="mg-callout__head">
+决策表不是为了让 debug 整齐
+</div><div class="mg-callout__body">
+<p>这张表的目的是<strong>避免跨层解释</strong>——概率计算没通过时，不解释
 entropy；mask 没通过时，不解释 reward hacking；数值已出现 Inf
 时，也不靠降低学习率把它暂时压住。</p>
-</blockquote>
+</div></aside>
 <p><strong>面试信号</strong>：作者会让候选人面对”reward
 突然归零”的案例，<strong>只说最先要看的几项原始数据</strong>。如果回答从学习率和
 KL 开始，通常说明他习惯读看板；如果<strong>先要最后正常 step / 第一异常
@@ -2229,16 +2137,19 @@ token 检查 mask → 沿数值路径寻找第一个
 NaN/Inf；<strong>这些都通过以后，才调整 optimizer、clip、KL 和
 reward</strong>。</p>
 <p>这样做的价值不是”顺序更优雅”，而是<strong>每一层都有明确的通过条件</strong>。只有前一层成立，后一层指标才保留原来的解释意义。</p>
-<blockquote>
-<p>[!note]- 预告：第 7 篇 第 1
+<details class="mg-callout mg-callout--note"><summary class="mg-callout__head">
+预告：第 7 篇
+</summary><div class="mg-callout__body">
+<p>第 1
 步的展开——<strong>两侧引擎概率不一致的量级到底有多大、怎么诊断</strong>，以及
 <strong>MoE 上为什么这个问题天然更严重</strong>。</p>
-</blockquote>
+</div></details>
 <h2 id="监控看板系列第-2-篇信号健康度可直接观测">监控看板（系列第 2
 篇）：信号健康度可直接观测</h2>
-<blockquote>
-<p>[!info] 第 2 篇核心 网上分享 GRPO 优化时通常直接分析
-clip-higher、dynamic sampling
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+第 2 篇核心
+</div><div class="mg-callout__body">
+<p>网上分享 GRPO 优化时通常直接分析 clip-higher、dynamic sampling
 的价值，但更该问的是前一步：<strong>作者当时看到了什么，才决定用这个的？</strong>
 GRPO 没有 critic，唯一的学习信号来自同一个 prompt
 采出的一组回答间的相对优势——所以<strong>信号本身的健康度可以直接观测，也必须观测</strong>。一组里所有回答
@@ -2247,7 +2158,7 @@ reward 都一样 = 这组压根没有信号，这件事在曲线上看得见，�
 <strong>信号健康度组</strong>（第 3
 篇，见下文）。多样性组有个共同的陷阱：<strong>它们看起来在测同一件事，其实漏掉了一整个维度</strong>（跨题可区分度，见第
 5 节）。</p>
-</blockquote>
+</div></aside>
 <pre class="mermaid"><code>flowchart LR
     M[&quot;GRPO 监控两组指标&quot;] --&gt; A[&quot;多样性组（第 2 篇）&lt;br/&gt;还会几种解法 / 还在不在探索&quot;]
     M --&gt; B[&quot;信号健康度组（第 3 篇）&lt;br/&gt;更工程 · 更容易被指标名字骗&quot;]
@@ -2285,10 +2196,11 @@ entropy（可对整条回答取平均）。</p>
 在<strong>压缩</strong>不是坍塌，模型可能反而非常稳定；而最坏情况——对所有题写类似话术——熵反而是<strong>高</strong>的（第
 5 节展开）。</li>
 </ol>
-<blockquote>
-<p>[!warning] 熵不是越高越好
-熵过高时答案不稳定、难收敛，连输出格式都保不住。要维持的是一个<strong>目标区间</strong>，不是一个方向。</p>
-</blockquote>
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+熵不是越高越好
+</div><div class="mg-callout__body">
+<p>熵过高时答案不稳定、难收敛，连输出格式都保不住。要维持的是一个<strong>目标区间</strong>，不是一个方向。</p>
+</div></aside>
 <p>定位：每 step
 都有、好观测，但<strong>顶多算粗糙报警器，不是判据</strong>。</p>
 <h3 id="组内去重率熵坍塌最直观的表现">2.
@@ -2332,7 +2244,7 @@ rollout 免费算出，每 step 都有——最常看的曲线。</li>
 没问题，只是没严重到这个预算能看见。</li>
 </ul>
 <p><strong>四个 gap（免费曲线的坑）</strong>：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 14%" />
 <col style="width: 28%" />
@@ -2370,20 +2282,22 @@ rollout 免费算出，每 step 都有——最常看的曲线。</li>
 <strong>自己造出一条”像坍塌”的曲线</strong>。要算就在<strong>过滤之前</strong>算</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p><strong>实操</strong>：rollout 曲线只当<strong>同 batch
 内的相对信号</strong>看趋势；要和 base 比，固定一个几十道题的 probe
 集，隔段时间两个模型各按<strong>自己调好的 temperature</strong>
 各跑一次。</p>
-<blockquote>
-<p>[!warning] temperature 陷阱 两个模型的最优 temperature
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+temperature 陷阱
+</div><div class="mg-callout__body">
+<p>两个模型的最优 temperature
 不一样，<strong>哪边更高没有普适规律</strong>（机制上：RL
 锐化后熵更低，要恢复同等有效熵得给 RL 加温度，base
-本来就散；但作者也遇到过反例，给不出原因）。 经验：<strong>只比 pass@k
-不扫 temperature =
+本来就散；但作者也遇到过反例，给不出原因）。<br />
+经验：<strong>只比 pass@k 不扫 temperature =
 没比</strong>；两边各自扫一遍、各取最优点再比。用训练时的温度同时评两个模型，比较<strong>天然偏向
 RL</strong>——那个温度是 RL 训出来的工作点。</p>
-</blockquote>
+</div></aside>
 <h3 id="高不确定性位置的熵补救平均熵的稀释">4.
 高不确定性位置的熵：补救平均熵的稀释</h3>
 <ul>
@@ -2447,7 +2361,7 @@ bonus
 A 这样答、题 B
 那样答”，而是”不管什么题，统一往这个方向调一点”。零方差组多，这种输入无关更新反复累积，题目间原有差异被慢慢抹平。</p>
 <p><strong>两个反常组合</strong>（必须放一起看）：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 50%" />
 <col style="width: 50%" />
@@ -2468,10 +2382,10 @@ A 这样答、题 B
 <td><strong>隐蔽的模板坍塌</strong>：用词多变，但所有题同一骨架</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>平均熵有时<strong>连报警方向都可能是反的</strong>。</p>
 <h3 id="多样性组小结五组指标">多样性组小结：五组指标</h3>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 17%" />
 <col style="width: 23%" />
@@ -2519,7 +2433,7 @@ A 这样答、题 B
 <td>只补一次前向；<strong>与题内多样性可能反向</strong></td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>第 2 篇收官四条：</p>
 <ol type="1">
 <li>平均熵成本最低也最弱——稳住什么都证明不了、掉到 0
@@ -2531,9 +2445,10 @@ A 这样答、题 B
 <h2
 id="信号健康度组系列第-3-篇更工程也更容易被指标名字骗">信号健康度组（系列第
 3 篇）：更工程，也更容易被指标名字骗</h2>
-<blockquote>
-<p>[!info] 第 3 篇核心
-这一组比多样性组<strong>更工程、更容易被指标名字骗</strong>。全篇只回答五个问题：</p>
+<aside class="mg-callout mg-callout--info"><div class="mg-callout__head">
+第 3 篇核心
+</div><div class="mg-callout__body">
+<p>这一组比多样性组<strong>更工程、更容易被指标名字骗</strong>。全篇只回答五个问题：</p>
 <ol type="1">
 <li>这一批 rollout 里，有多少组根本没提供学习信号？（零方差组占比）</li>
 <li>模型更新后，离生成这些数据时的旧策略有多远？（重要性比 / clip
@@ -2544,22 +2459,24 @@ fraction）</li>
 <li>表面上有几百条样本时，真正决定梯度的到底有几条？（ESS）</li>
 </ol>
 <p>前四个是在<strong>找故障</strong>，最后一个是在找<strong>故障出现前的预警</strong>。</p>
-</blockquote>
+</div></aside>
 <h3 id="零方差-group-占比50-报警线是错的">1. 零方差 group 占比：50%
 报警线是错的</h3>
 <p>零方差 group：同一 prompt 采出的那组回答 reward
 完全一样（全对或全错）。</p>
-<blockquote>
-<p>[!warning] 错误观点：「超过 50% 就报警」 零方差组占比会<strong>随
-group size <span class="math inline">\(G\)</span>
-自动变化</strong>。给定题集解题率分布，占比的期望是 <span
-class="math display">\[\mathbb{E}_{x}\left[p^{G} +
-(1-p)^{G}\right]\]</span> 例：某类题单条 50% 做对，采 4
-条时全对/全错并不稀奇；采 32 条时极难发生。题没变，只是 <span
-class="math inline">\(G\)</span> 变了，自然占比就大幅变化 → 固定 50%
-这条线在小 G 下<strong>一直报警</strong>，在大 G
-下<strong>一直沉默</strong>。</p>
-</blockquote>
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+错误观点：「超过 50% 就报警」
+</div><div class="mg-callout__body">
+<p>零方差组占比会<strong>随 group size <span
+class="math inline">\(G\)</span>
+自动变化</strong>。给定题集解题率分布，占比的期望是<br />
+<span class="math display">\[\mathbb{E}_{x}\left[p^{G} +
+(1-p)^{G}\right]\]</span><br />
+例：某类题单条 50% 做对，采 4 条时全对/全错并不稀奇；采 32
+条时极难发生。题没变，只是 <span class="math inline">\(G\)</span>
+变了，自然占比就大幅变化 → 固定 50% 这条线在小 G
+下<strong>一直报警</strong>，在大 G 下<strong>一直沉默</strong>。</p>
+</div></aside>
 <p><strong>正确判据</strong>：实测占比对比<strong>题集难度分布预测出来的基线</strong>——把上面的期望算出来当基准，实测显著超出才叫异常。</p>
 <figure>
 <img
@@ -2606,14 +2523,15 @@ fraction = 撞边界的 token 比例</strong>。</li>
 <span class="math inline">\(e^5\)</span>
 量级）——<strong>均值会完全藏住</strong>，要看分位数和最大值。</li>
 </ul>
-<blockquote>
-<p>[!warning] 上界和下界必须分开看 把两侧合成一个总 clip
-fraction，像只报”今天一共进出 100
-万人”却不说是流入还是流出——总量一样，方向可能完全相反。
+<aside class="mg-callout mg-callout--warning"><div class="mg-callout__head">
+上界和下界必须分开看
+</div><div class="mg-callout__body">
+<p>把两侧合成一个总 clip fraction，像只报”今天一共进出 100
+万人”却不说是流入还是流出——总量一样，方向可能完全相反。<br />
 <strong>典型坍塌前兆：上界几乎不命中、下界大量命中</strong>——许多 token
 概率在往下掉，很少有 token
 能往上探索；一合并，这个结构就消失了。（作者个人总结，多数框架不内置，要自己写代码。）</p>
-</blockquote>
+</div></aside>
 <p><strong>读数前提</strong>：这两个计数在所有框架的实现里都<strong>按
 advantage 符号门控</strong>，且结构上必然如此——PPO 的 <span
 class="math inline">\(min\)</span> 决定了上界只在 <span
@@ -2638,7 +2556,7 @@ class="math inline">\(\pi_{old}\)</span> → ratio
 <p><strong>怎么量</strong>：同一批 token 分别送进两套引擎，算每个 token
 的 <span class="math inline">\(\lvert \Delta \log p
 \rvert\)</span>，至少看三个数：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 36%" />
 <col style="width: 36%" />
@@ -2671,7 +2589,7 @@ baseline。<strong>是否停训主要看它</strong></td>
 max</strong>——健康训练也会偶发极端值，按它报警几乎每个 batch 都响</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>均值为什么不够：一万个 token 里 9990 个差 0.001、10
 个差异巨大，均值仍可能很小、看似正常，但那 10 个 token 仍可能撞 clip
 边界、产生异常梯度——“整体是否一致”和”有没有少数危险
@@ -2775,11 +2693,12 @@ logprob；整体一致性看 mean，少数异常 token 看 p99 / p99.9 / max；<
 看裁剪前、reward 拆成分项。</li>
 </ol>
 <p>整套监控回答的其实是同一个问题：<strong>这一批数据提供了多少可信的比较信号，这些信号有没有被少数样本或工程误差带偏，最后又以什么形式反映到模型更新上。</strong></p>
-<blockquote>
-<p>[!note]- 预告：第 4 篇 策略坍塌的具体排查：五条 root
-cause，以及为什么「去掉 std 归一化」这个改动的代价被普遍低估。见
-[[#系列追踪]]。</p>
-</blockquote>
+<details class="mg-callout mg-callout--note"><summary class="mg-callout__head">
+预告：第 4 篇
+</summary><div class="mg-callout__body">
+<p>策略坍塌的具体排查：五条 root cause，以及为什么「去掉 std
+归一化」这个改动的代价被普遍低估。见 [[#系列追踪]]。</p>
+</div></details>
 <h2 id="我的批注">我的批注</h2>
 <ul>
 <li>⚡ “工程层 0/1、算法层内在倾向”这个排序依据很锋利：bug
@@ -2943,9 +2862,10 @@ Learning]]</li>
 与 OPD：分布视角]]</li>
 </ul>
 <h3 id="自测面试官的追问链">自测：面试官的追问链</h3>
-<blockquote>
-<p>[!question]- “分享一个训练出问题的案例”——之后会被怎么追问？
-<strong>追问链</strong>：遇到的是策略坍塌还是训练崩溃？→
+<details class="mg-callout mg-callout--question"><summary class="mg-callout__head">
+“分享一个训练出问题的案例”——之后会被怎么追问？
+</summary><div class="mg-callout__body">
+<p><strong>追问链</strong>：遇到的是策略坍塌还是训练崩溃？→
 当时看到的情况是什么、查到了什么？→ 在哪条曲线上看到征兆？→
 当时怎么决定改哪个？→ 改完之后又遇到了什么新问题？</p>
 <p><strong>红灯回答</strong>：“我用 DAPO / XXPO
@@ -2953,35 +2873,40 @@ Learning]]</li>
 <p><strong>绿灯回答</strong>：讲具体案例，最后落到”组内 reward 没有方差
 / 两侧算出来的概率对不上 /
 某个指标看着正常但其实没有意义”这类只有亲手排过才知道的细节。</p>
-</blockquote>
-<blockquote>
-<p>[!question]- 第 2 篇补充：怎么确认候选人真的自己搭过看板？
-作者几乎不直接问跨题可区分度这一节。但如果候选人讲完监控后<strong>自己主动提到”同一题内的多样性”和”跨题的可区分度”不是一回事</strong>，基本可以确认他真的搭过看板。同类细节还有：“pass@k
+</div></details>
+<details class="mg-callout mg-callout--question"><summary class="mg-callout__head">
+第 2 篇补充：怎么确认候选人真的自己搭过看板？
+</summary><div class="mg-callout__body">
+<p>作者几乎不直接问跨题可区分度这一节。但如果候选人讲完监控后<strong>自己主动提到”同一题内的多样性”和”跨题的可区分度”不是一回事</strong>，基本可以确认他真的搭过看板。同类细节还有：“pass@k
 要在零方差过滤之前算”“对比 base 必须各扫 temperature”“熵下降要结合
 pass@k 一起看”——都是亲手踩过坑才说得出的。</p>
-</blockquote>
-<blockquote>
-<p>[!question]- 第 3 篇补充：ESS 的两连追问 作者面 ESS
-不听公式，听两件事：① <strong>为什么它比 batch size
+</div></details>
+<details class="mg-callout mg-callout--question"><summary class="mg-callout__head">
+第 3 篇补充：ESS 的两连追问
+</summary><div class="mg-callout__body">
+<p>作者面 ESS 不听公式，听两件事：① <strong>为什么它比 batch size
 更接近”真正参与梯度的样本数”</strong>——权重集中时 <span
 class="math inline">\(\mathrm{Var}(\hat{g}) \approx
 \mathrm{Var}(g)/ESS\)</span>，梯度估计的稳定性只等效于 ESS
 条权重均匀的样本；② <strong>ESS
 下降后如何区分策略陈旧和两侧引擎不一致</strong>——先查同权重下两侧
 logprob 差；把引擎误差误判成数据太旧，会错误地去调 ppo_epochs。</p>
-</blockquote>
-<blockquote>
-<p>[!question]- 第 4 篇补充：σ 归一化与动态采样的作用范围
-面试追问两个方法时最常听到的两种背法——背”Dr. GRPO 去掉 σ”和”DAPO
+</div></details>
+<details class="mg-callout mg-callout--question"><summary class="mg-callout__head">
+第 4 篇补充：σ 归一化与动态采样的作用范围
+</summary><div class="mg-callout__body">
+<p>面试追问两个方法时最常听到的两种背法——背”Dr. GRPO 去掉 σ”和”DAPO
 动态采样”，但说不出各自瞄的区域。能讲清<strong>“p=0/1 时去掉 σ
 没用（分子本来就是 0），p≈1 时过滤零方差没用（条件不命中）”</strong>
 通常比背方法名更能说明理解了实现；进一步能说出<strong>“去掉 σ 是按各自 σ
 缩放不是乘常数”</strong>也基本能确认动手做过 A/B。</p>
-</blockquote>
-<blockquote>
-<p>[!question]- 第 5 篇补充：clip 真的截断了什么 面试追问 clip
-的两面镜子：① <strong>“clip 命中梯度归零”的常见误解</strong>——能讲清 PPO
-<code>min</code> 在 ratio 与 advantage
+</div></details>
+<details class="mg-callout mg-callout--question"><summary class="mg-callout__head">
+第 5 篇补充：clip 真的截断了什么
+</summary><div class="mg-callout__body">
+<p>面试追问 clip 的两面镜子：① <strong>“clip
+命中梯度归零”的常见误解</strong>——能讲清 PPO <code>min</code> 在 ratio
+与 advantage
 异号时根本不截断（取的是更小的未裁剪项），真正归零只在同号越界时（<code>A&gt;0, r&gt;1.2</code>
 上界 / <code>A&lt;0, r&lt;0.8</code> 下界）——基本能确认读过 PPO
 论文且不只背公式；② <strong>“熵在下降”作为调 clip
@@ -2991,10 +2916,11 @@ logprob 差；把引擎误差误判成数据太旧，会错误地去调 ppo_epoc
 的边界</strong>——能区分”截断样本（数据层）“与”clip（token
 层）“是两件事、统计分开、且 mask 不会让模型学到”答短点有奖励”，比背
 DAPO/Dr. GRPO 的 trick 更能说明理解了实现。</p>
-</blockquote>
-<blockquote>
-<p>[!question]- 第 6 篇补充：训练崩溃排查的硬起手
-面试信号比方法更重要：候选人说”先要<strong>最后正常 step / 第一异常
+</div></details>
+<details class="mg-callout mg-callout--question"><summary class="mg-callout__head">
+第 6 篇补充：训练崩溃排查的硬起手
+</summary><div class="mg-callout__body">
+<p>面试信号比方法更重要：候选人说”先要<strong>最后正常 step / 第一异常
 batch / 原始 rollout / ratio / mask</strong>”才像真排过；上来就读 lr 和
 KL 是看板习惯。具体方法层面能讲清三件事基本能确认动手做过：①
 <strong>A/B/C 最小一致性测试</strong>——冻结权重、关 dropout、固定
@@ -3009,7 +2935,7 @@ importance-weight cap / Dual-Clip PPO，<strong>数值长得像 0.2 / 2 / 20
 都不能判断是哪一种</strong>，必须看作用图位置，错把
 <code>clamp(±0.2)</code> 当 numerical clamp 实际在 PPO
 之前先切一遍梯度改变算法本身。</p>
-</blockquote>
+</div></details>
 <h2 id="行动项">行动项</h2>
 <ul class="task-list">
 <li><label><input type="checkbox" />对照 [[metrics总结]]
@@ -3088,7 +3014,7 @@ held-out 复判；只总分上涨不能确诊 hacking</label></li>
 [[#系列追踪]]）</label></li>
 </ul>
 <h2 id="系列追踪">系列追踪</h2>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 20%" />
 <col style="width: 40%" />
@@ -3144,7 +3070,7 @@ A/B/C；log-ratio clamp 必须在 exp 之前；4 种 clip/clamp
 <td>⏳ 待发布</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>作者（LLMCat，亚马逊高级数据科学家）其他相关文章：</p>
 <ul>
 <li>置顶 · GRPO 训练踩坑实录：63% → 96% tool selection（7B SubAgent 替代
@@ -3163,202 +3089,200 @@ WHERE file.name != this.file.name
 SORT date DESC
 LIMIT 8</code></pre>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/reading/">Reading</a>
-        
-            <a href="/tags/rlhf/">RLHF</a>
-        
-            <a href="/tags/grpo/">GRPO</a>
-        
-            <a href="/tags/troubleshooting/">Troubleshooting</a>
-        
-    </section>
-
-
-    <section class="article-lastmod inline-meta">
-        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-        <span>
-            最后更新于 2026-09-15
-        </span>
-    </section></footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/rsirecursive-self-improvement-%E5%88%86%E7%B1%BB%E5%9B%BE%E8%B0%B1/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">RSI：Recursive Self-Improvement 分类图谱</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/rlhf/">#RLHF</a><a href="/tags/grpo/">#GRPO</a><a href="/tags/troubleshooting/">#troubleshooting</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/cpt-%E7%BB%A7%E7%BB%AD%E9%A2%84%E8%AE%AD%E7%BB%83%E7%AC%94%E8%AE%B0/">LLM 训练教程 · Ch12 端到端 CPT（继续预训练）</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/rsirecursive-self-improvement-%E5%88%86%E7%B1%BB%E5%9B%BE%E8%B0%B1/">RSI：Recursive Self-Improvement 分类图谱</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#笔记地图">笔记地图</a></li><li class="mg-toc-lvl-2"><a href="#排查流程全景">排查流程全景</a></li><li class="mg-toc-lvl-2"><a href="#排查前的三个基础要求">排查前的三个基础要求</a></li><li class="mg-toc-lvl-2"><a href="#二分法策略坍塌-vs-训练崩溃">二分法：策略坍塌 vs 训练崩溃</a></li><li class="mg-toc-lvl-2"><a href="#二分法的边界转化与信号链">二分法的边界：转化与信号链</a></li><li class="mg-toc-lvl-3"><a href="#两类问题会互相转化">两类问题会互相转化</a></li><li class="mg-toc-lvl-3"><a href="#时间尺度-root-cause">时间尺度 ≠ root cause</a></li><li class="mg-toc-lvl-3"><a href="#进阶切法信号链四问">进阶切法：信号链四问</a></li><li class="mg-toc-lvl-2"><a href="#最常见的错误排查降-lr">最常见的错误排查：降 lr</a></li><li class="mg-toc-lvl-2"><a href="#快速判断读-rollout-原文">快速判断：读 rollout 原文</a></li><li class="mg-toc-lvl-2"><a href="#四条原则总结">四条原则（总结）</a></li><li class="mg-toc-lvl-2"><a href="#策略坍塌的五条-root-cause系列第-4-篇除以-σ">策略坍塌的五条 root
+cause（系列第 4 篇）：除以 σ</a></li><li class="mg-toc-lvl-3"><a href="#一先确定问题发生在哪一步">一、先确定问题发生在哪一步</a></li><li class="mg-toc-lvl-3"><a href="#二从一组具体分数看-σ-到底改变了什么">二、从一组具体分数看 σ
+到底改变了什么</a></li><li class="mg-toc-lvl-3"><a href="#三去掉-σ-的本质dr.-grpo">三、去掉 σ 的本质（Dr. GRPO）</a></li><li class="mg-toc-lvl-3"><a href="#四过滤零方差组的目的dapo-动态采样">四、过滤零方差组的目的（DAPO
+动态采样）</a></li><li class="mg-toc-lvl-3"><a href="#五去掉-σ-和过滤零方差组怎么配合">五、去掉 σ
+和过滤零方差组怎么配合</a></li><li class="mg-toc-lvl-3"><a href="#六脱敏实验记录">六、脱敏实验记录</a></li><li class="mg-toc-lvl-3"><a href="#总结">总结</a></li><li class="mg-toc-lvl-2"><a href="#clip-的不对称与稀有-token系列第-5-篇为什么低概率-token-更容易撞上界">clip
+的不对称与稀有 token（系列第 5 篇）：为什么低概率 token
+更容易撞上界</a></li><li class="mg-toc-lvl-3"><a href="#一clip-到底在裁什么">一、clip 到底在裁什么</a></li><li class="mg-toc-lvl-3"><a href="#二低概率-token-为什么更容易撞上界">二、低概率 token
+为什么更容易撞上界</a></li><li class="mg-toc-lvl-3"><a href="#三稀有-token-的问题">三、稀有 token 的问题</a></li><li class="mg-toc-lvl-3"><a href="#四命中-clip-后什么梯度被丢掉了">四、命中 clip
+后，什么梯度被丢掉了</a></li><li class="mg-toc-lvl-3"><a href="#五如何调整上下界">五、如何调整上下界</a></li><li class="mg-toc-lvl-3"><a href="#六为什么熵在下降不能单独作为调参依据">六、为什么”熵在下降”不能单独作为调参依据</a></li><li class="mg-toc-lvl-3"><a href="#七截断样本-vs-clip">七、截断样本 vs clip</a></li><li class="mg-toc-lvl-3"><a href="#总结-1">总结</a></li><li class="mg-toc-lvl-2"><a href="#训练崩溃的分层排查系列第-6-篇从便宜的-01-检查开始">训练崩溃的分层排查（系列第
+6 篇）：从便宜的 0/1 检查开始</a></li><li class="mg-toc-lvl-3"><a href="#零先锁定第一个出问题的-step">零、先锁定”第一个出问题的
+step”</a></li><li class="mg-toc-lvl-3"><a href="#一第-1-步先证明新旧概率可以比较">一、第 1
+步：先证明新旧概率可以比较</a></li><li class="mg-toc-lvl-3"><a href="#二第-1.5-步验证梯度加工流水线">二、第 1.5
+步：验证梯度加工流水线</a></li><li class="mg-toc-lvl-3"><a href="#三第-2-步逐-token-检查-mask-和数据边界">三、第 2 步：逐 token
+检查 mask 和数据边界</a></li><li class="mg-toc-lvl-3"><a href="#四第-3-步沿着数值路径找第一个-naninf">四、第 3
+步：沿着数值路径找第一个 NaN/Inf</a></li><li class="mg-toc-lvl-3"><a href="#五前四层通过后才进入优化器和-reward">五、前四层通过后，才进入优化器和
+reward</a></li><li class="mg-toc-lvl-3"><a href="#六把整套排查压缩成一张决策表">六、把整套排查压缩成一张决策表</a></li><li class="mg-toc-lvl-3"><a href="#总结-2">总结</a></li><li class="mg-toc-lvl-2"><a href="#监控看板系列第-2-篇信号健康度可直接观测">监控看板（系列第 2
+篇）：信号健康度可直接观测</a></li><li class="mg-toc-lvl-3"><a href="#token-entropy只是个粗糙报警器">1. token
+entropy：只是个粗糙报警器</a></li><li class="mg-toc-lvl-3"><a href="#组内去重率熵坍塌最直观的表现">2.
+组内去重率：熵坍塌最直观的表现</a></li><li class="mg-toc-lvl-3"><a href="#passk最关键但有四个缺口">3. pass@k：最关键，但有四个缺口</a></li><li class="mg-toc-lvl-3"><a href="#高不确定性位置的熵补救平均熵的稀释">4.
+高不确定性位置的熵：补救平均熵的稀释</a></li><li class="mg-toc-lvl-3"><a href="#跨输入可区分度本篇最重要的一节">5.
+跨输入可区分度：本篇最重要的一节</a></li><li class="mg-toc-lvl-3"><a href="#多样性组小结五组指标">多样性组小结：五组指标</a></li><li class="mg-toc-lvl-2"><a href="#信号健康度组系列第-3-篇更工程也更容易被指标名字骗">信号健康度组（系列第
+3 篇）：更工程，也更容易被指标名字骗</a></li><li class="mg-toc-lvl-3"><a href="#零方差-group-占比50-报警线是错的">1. 零方差 group 占比：50%
+报警线是错的</a></li><li class="mg-toc-lvl-3"><a href="#重要性比与-clip-fraction别把两个方向合并成一个人">2. 重要性比与
+clip fraction：别把两个方向合并成一个人</a></li><li class="mg-toc-lvl-3"><a href="#两侧引擎的-logprob-差最容易被忽略也最致命">3. 两侧引擎的 logprob
+差：最容易被忽略，也最致命</a></li><li class="mg-toc-lvl-3"><a href="#长度grad-normreward-分项已经表现出来的结果">4. 长度、grad
+norm、reward 分项：已经表现出来的结果</a></li><li class="mg-toc-lvl-3"><a href="#essbatch-里有多少样本真正起了作用">5. ESS：batch
+里有多少样本真正起了作用</a></li><li class="mg-toc-lvl-3"><a href="#信号健康度组小结按一条顺序看">信号健康度组小结：按一条顺序看</a></li><li class="mg-toc-lvl-2"><a href="#我的批注">我的批注</a></li><li class="mg-toc-lvl-3"><a href="#自测面试官的追问链">自测：面试官的追问链</a></li><li class="mg-toc-lvl-2"><a href="#行动项">行动项</a></li><li class="mg-toc-lvl-2"><a href="#系列追踪">系列追踪</a></li><li class="mg-toc-lvl-2"><a href="#相关笔记">相关笔记</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/sftrl-%E4%B8%8E-opd%E5%88%86%E5%B8%83%E8%A7%86%E8%A7%92/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">SFT、RL 与 OPD：从分布视角理解后训练</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/opd/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">OPD (On-Policy Distillation)</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#笔记地图">笔记地图</a></li><li class="mg-toc-lvl-2"><a href="#排查流程全景">排查流程全景</a></li><li class="mg-toc-lvl-2"><a href="#排查前的三个基础要求">排查前的三个基础要求</a></li><li class="mg-toc-lvl-2"><a href="#二分法策略坍塌-vs-训练崩溃">二分法：策略坍塌 vs 训练崩溃</a></li><li class="mg-toc-lvl-2"><a href="#二分法的边界转化与信号链">二分法的边界：转化与信号链</a></li><li class="mg-toc-lvl-3"><a href="#两类问题会互相转化">两类问题会互相转化</a></li><li class="mg-toc-lvl-3"><a href="#时间尺度-root-cause">时间尺度 ≠ root cause</a></li><li class="mg-toc-lvl-3"><a href="#进阶切法信号链四问">进阶切法：信号链四问</a></li><li class="mg-toc-lvl-2"><a href="#最常见的错误排查降-lr">最常见的错误排查：降 lr</a></li><li class="mg-toc-lvl-2"><a href="#快速判断读-rollout-原文">快速判断：读 rollout 原文</a></li><li class="mg-toc-lvl-2"><a href="#四条原则总结">四条原则（总结）</a></li><li class="mg-toc-lvl-2"><a href="#策略坍塌的五条-root-cause系列第-4-篇除以-σ">策略坍塌的五条 root
+cause（系列第 4 篇）：除以 σ</a></li><li class="mg-toc-lvl-3"><a href="#一先确定问题发生在哪一步">一、先确定问题发生在哪一步</a></li><li class="mg-toc-lvl-3"><a href="#二从一组具体分数看-σ-到底改变了什么">二、从一组具体分数看 σ
+到底改变了什么</a></li><li class="mg-toc-lvl-3"><a href="#三去掉-σ-的本质dr.-grpo">三、去掉 σ 的本质（Dr. GRPO）</a></li><li class="mg-toc-lvl-3"><a href="#四过滤零方差组的目的dapo-动态采样">四、过滤零方差组的目的（DAPO
+动态采样）</a></li><li class="mg-toc-lvl-3"><a href="#五去掉-σ-和过滤零方差组怎么配合">五、去掉 σ
+和过滤零方差组怎么配合</a></li><li class="mg-toc-lvl-3"><a href="#六脱敏实验记录">六、脱敏实验记录</a></li><li class="mg-toc-lvl-3"><a href="#总结">总结</a></li><li class="mg-toc-lvl-2"><a href="#clip-的不对称与稀有-token系列第-5-篇为什么低概率-token-更容易撞上界">clip
+的不对称与稀有 token（系列第 5 篇）：为什么低概率 token
+更容易撞上界</a></li><li class="mg-toc-lvl-3"><a href="#一clip-到底在裁什么">一、clip 到底在裁什么</a></li><li class="mg-toc-lvl-3"><a href="#二低概率-token-为什么更容易撞上界">二、低概率 token
+为什么更容易撞上界</a></li><li class="mg-toc-lvl-3"><a href="#三稀有-token-的问题">三、稀有 token 的问题</a></li><li class="mg-toc-lvl-3"><a href="#四命中-clip-后什么梯度被丢掉了">四、命中 clip
+后，什么梯度被丢掉了</a></li><li class="mg-toc-lvl-3"><a href="#五如何调整上下界">五、如何调整上下界</a></li><li class="mg-toc-lvl-3"><a href="#六为什么熵在下降不能单独作为调参依据">六、为什么”熵在下降”不能单独作为调参依据</a></li><li class="mg-toc-lvl-3"><a href="#七截断样本-vs-clip">七、截断样本 vs clip</a></li><li class="mg-toc-lvl-3"><a href="#总结-1">总结</a></li><li class="mg-toc-lvl-2"><a href="#训练崩溃的分层排查系列第-6-篇从便宜的-01-检查开始">训练崩溃的分层排查（系列第
+6 篇）：从便宜的 0/1 检查开始</a></li><li class="mg-toc-lvl-3"><a href="#零先锁定第一个出问题的-step">零、先锁定”第一个出问题的
+step”</a></li><li class="mg-toc-lvl-3"><a href="#一第-1-步先证明新旧概率可以比较">一、第 1
+步：先证明新旧概率可以比较</a></li><li class="mg-toc-lvl-3"><a href="#二第-1.5-步验证梯度加工流水线">二、第 1.5
+步：验证梯度加工流水线</a></li><li class="mg-toc-lvl-3"><a href="#三第-2-步逐-token-检查-mask-和数据边界">三、第 2 步：逐 token
+检查 mask 和数据边界</a></li><li class="mg-toc-lvl-3"><a href="#四第-3-步沿着数值路径找第一个-naninf">四、第 3
+步：沿着数值路径找第一个 NaN/Inf</a></li><li class="mg-toc-lvl-3"><a href="#五前四层通过后才进入优化器和-reward">五、前四层通过后，才进入优化器和
+reward</a></li><li class="mg-toc-lvl-3"><a href="#六把整套排查压缩成一张决策表">六、把整套排查压缩成一张决策表</a></li><li class="mg-toc-lvl-3"><a href="#总结-2">总结</a></li><li class="mg-toc-lvl-2"><a href="#监控看板系列第-2-篇信号健康度可直接观测">监控看板（系列第 2
+篇）：信号健康度可直接观测</a></li><li class="mg-toc-lvl-3"><a href="#token-entropy只是个粗糙报警器">1. token
+entropy：只是个粗糙报警器</a></li><li class="mg-toc-lvl-3"><a href="#组内去重率熵坍塌最直观的表现">2.
+组内去重率：熵坍塌最直观的表现</a></li><li class="mg-toc-lvl-3"><a href="#passk最关键但有四个缺口">3. pass@k：最关键，但有四个缺口</a></li><li class="mg-toc-lvl-3"><a href="#高不确定性位置的熵补救平均熵的稀释">4.
+高不确定性位置的熵：补救平均熵的稀释</a></li><li class="mg-toc-lvl-3"><a href="#跨输入可区分度本篇最重要的一节">5.
+跨输入可区分度：本篇最重要的一节</a></li><li class="mg-toc-lvl-3"><a href="#多样性组小结五组指标">多样性组小结：五组指标</a></li><li class="mg-toc-lvl-2"><a href="#信号健康度组系列第-3-篇更工程也更容易被指标名字骗">信号健康度组（系列第
+3 篇）：更工程，也更容易被指标名字骗</a></li><li class="mg-toc-lvl-3"><a href="#零方差-group-占比50-报警线是错的">1. 零方差 group 占比：50%
+报警线是错的</a></li><li class="mg-toc-lvl-3"><a href="#重要性比与-clip-fraction别把两个方向合并成一个人">2. 重要性比与
+clip fraction：别把两个方向合并成一个人</a></li><li class="mg-toc-lvl-3"><a href="#两侧引擎的-logprob-差最容易被忽略也最致命">3. 两侧引擎的 logprob
+差：最容易被忽略，也最致命</a></li><li class="mg-toc-lvl-3"><a href="#长度grad-normreward-分项已经表现出来的结果">4. 长度、grad
+norm、reward 分项：已经表现出来的结果</a></li><li class="mg-toc-lvl-3"><a href="#essbatch-里有多少样本真正起了作用">5. ESS：batch
+里有多少样本真正起了作用</a></li><li class="mg-toc-lvl-3"><a href="#信号健康度组小结按一条顺序看">信号健康度组小结：按一条顺序看</a></li><li class="mg-toc-lvl-2"><a href="#我的批注">我的批注</a></li><li class="mg-toc-lvl-3"><a href="#自测面试官的追问链">自测：面试官的追问链</a></li><li class="mg-toc-lvl-2"><a href="#行动项">行动项</a></li><li class="mg-toc-lvl-2"><a href="#系列追踪">系列追踪</a></li><li class="mg-toc-lvl-2"><a href="#相关笔记">相关笔记</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/mopdmulti-teacher-on-policy-distillation-for-capability-integration-in-llm-post-training/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">MOPD：Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/review%E8%87%AA%E8%BF%9B%E5%8C%96agent%E7%9A%84rl-memory%E4%B8%8Eskill%E6%96%B9%E6%B3%95%E6%89%B9%E5%88%A4/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">Review：自进化Agent的RL Memory与Skill方法批判</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
+
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script><script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
 
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
+  function getMermaidConfig() {
+    const dark = document.documentElement.dataset.scheme === 'dark';
+    return {
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      fontFamily: 'Inter, "Noto Sans SC", -apple-system, sans-serif',
+      themeVariables: dark ? {
+        background: '#1B1917',
+        primaryColor: '#27231F',
+        primaryTextColor: '#EDE7DD',
+        primaryBorderColor: '#E27250',
+        lineColor: '#9E9488',
+        secondaryColor: '#22282B',
+        tertiaryColor: '#23201D',
+        edgeLabelBackground: '#1B1917'
+      } : {
+        background: '#FFFFFF',
+        primaryColor: '#FAF3E8',
+        primaryTextColor: '#181615',
+        primaryBorderColor: '#C04E2D',
+        lineColor: '#6B635B',
+        secondaryColor: '#E7F0F3',
+        tertiaryColor: '#F3ECE0',
+        edgeLabelBackground: '#FAF6EE'
+      }
+    };
+  }
 
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
+  async function renderAllMermaid() {
+    const blocks = document.querySelectorAll('pre.mermaid, div.mermaid');
+    if (!blocks.length) return;
+    mermaid.initialize(getMermaidConfig());
+    let idx = 0;
+    for (const el of blocks) {
+      if (!el.dataset.mermaidSrc) {
+        el.dataset.mermaidSrc = (el.textContent || '').trim();
+      }
+      const src = el.dataset.mermaidSrc;
+      if (!src) continue;
+      try {
+        const id = 'mg-mermaid-' + (++idx) + '-' + Date.now();
+        const { svg } = await mermaid.render(id, src);
+        const wrapper = el.tagName === 'PRE' ? document.createElement('div') : el;
+        wrapper.className = 'mermaid mg-mermaid-diagram';
+        wrapper.dataset.mermaidSrc = src;
+        wrapper.innerHTML = svg;
+        if (wrapper !== el) el.replaceWith(wrapper);
+      } catch (err) {
+        console.warn('Mermaid render failed:', err);
+      }
     }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderAllMermaid);
+  } else {
+    renderAllMermaid();
+  }
+  window.addEventListener('mg:scheme-change', renderAllMermaid);
 </script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
-
-
-    </body>
+</body>
 </html>

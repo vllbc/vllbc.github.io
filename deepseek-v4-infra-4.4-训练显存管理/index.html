@@ -1,244 +1,105 @@
 <!DOCTYPE html>
 <html lang="zh-cn" dir="ltr">
-    <head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='description' content=" 来源：DeepSeekV4 Infra Deep Dive · 第四节 4.4: PyTorch 训练显存管理：从 Caching Allocator 到 Stream 同步\n系列：可灵 AI infra 训练团队出品，全文系列见原文末链接。本文是该系列的 4.4 一篇，专门讲训练显存怎么分、怎么 OOM、怎么省。\n">
-<title>DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="来源：DeepSeekV4 Infra Deep Dive · 第四节 4.4: PyTorch 训练显存管理：从 Caching Allocator 到 Stream 同步 系列：可灵 AI infra 训练团队出品，全文系列见原文末链接。本文是该系列的 4.4 一篇，专门讲训练显存怎么分、怎么 OOM、怎么省。 笔 …">
+  <title>DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理 · Lingbo Wang</title>
+  <link rel="canonical" href="https://blog.vllbc.top/deepseek-v4-infra-4.4-%E8%AE%AD%E7%BB%83%E6%98%BE%E5%AD%98%E7%AE%A1%E7%90%86/">
 
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="manifest" href="/site.webmanifest"><meta property="og:title" content="DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理">
+  <meta property="og:description" content="来源：DeepSeekV4 Infra Deep Dive · 第四节 4.4: PyTorch 训练显存管理：从 Caching Allocator 到 Stream 同步 系列：可灵 AI infra 训练团队出品，全文系列见原文末链接。本文是该系列的 4.4 一篇，专门讲训练显存怎么分、怎么 OOM、怎么省。 笔 …">
+  <meta property="og:url" content="https://blog.vllbc.top/deepseek-v4-infra-4.4-%E8%AE%AD%E7%BB%83%E6%98%BE%E5%AD%98%E7%AE%A1%E7%90%86/">
+  <meta property="og:site_name" content="Lingbo Wang">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理">
+  <meta name="twitter:description" content="来源：DeepSeekV4 Infra Deep Dive · 第四节 4.4: PyTorch 训练显存管理：从 Caching Allocator 到 Stream 同步 系列：可灵 AI infra 训练团队出品，全文系列见原文末链接。本文是该系列的 4.4 一篇，专门讲训练显存怎么分、怎么 OOM、怎么省。 笔 …">
 
-<link rel="canonical" href="https://blog.vllbc.top/deepseek-v4-infra-4.4-%E8%AE%AD%E7%BB%83%E6%98%BE%E5%AD%98%E7%AE%A1%E7%90%86/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700&display=swap">
-
-
-<link rel="stylesheet" href="/scss/style.min.35b5eeb864bd4691c478a911ba7c77ebcad5e62ad6a96bfab8b6c9b36406c3c1.css"><meta property='og:title' content="DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理">
-<meta property='og:description' content=" 来源：DeepSeekV4 Infra Deep Dive · 第四节 4.4: PyTorch 训练显存管理：从 Caching Allocator 到 Stream 同步\n系列：可灵 AI infra 训练团队出品，全文系列见原文末链接。本文是该系列的 4.4 一篇，专门讲训练显存怎么分、怎么 OOM、怎么省。\n">
-<meta property='og:url' content='https://blog.vllbc.top/deepseek-v4-infra-4.4-%E8%AE%AD%E7%BB%83%E6%98%BE%E5%AD%98%E7%AE%A1%E7%90%86/'>
-<meta property='og:site_name' content='vllbc02&#39;s blogs'>
-<meta property='og:type' content='article'><meta property='article:section' content='Posts' /><meta property='article:tag' content='LLM' /><meta property='article:tag' content='Pretraining' /><meta property='article:tag' content='FSDP' /><meta property='article:tag' content='ZeRO' /><meta property='article:tag' content='MoE' /><meta property='article:tag' content='Recompute' /><meta property='article:tag' content='NCCL' /><meta property='article:published_time' content='2026-07-07T00:00:00&#43;00:00'/><meta property='article:modified_time' content='2026-07-07T00:00:00&#43;00:00'/>
-<meta name="twitter:title" content="DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理">
-<meta name="twitter:description" content=" 来源：DeepSeekV4 Infra Deep Dive · 第四节 4.4: PyTorch 训练显存管理：从 Caching Allocator 到 Stream 同步\n系列：可灵 AI infra 训练团队出品，全文系列见原文末链接。本文是该系列的 4.4 一篇，专门讲训练显存怎么分、怎么 OOM、怎么省。\n"><link rel="stylesheet" href="/scss/custom.83cc0d4b1b0b776ab58c5b74b8880b20afedeabdacef3ed9f5cd7bf4f5b4ab4c.css" integrity="sha256-g8wNSxsLd2q1jFt0uIgLIK/t6r2s7z7Z9c179PW0q0w=">
-    </head>
-    <body class="
-    article-page
-    ">
-    <script>
-        (function() {
-            const colorSchemeKey = 'StackColorScheme';
-            if(!localStorage.getItem(colorSchemeKey)){
-                localStorage.setItem(colorSchemeKey, "auto");
-            }
-        })();
-    </script><script>
+  <script>
     (function() {
-        const colorSchemeKey = 'StackColorScheme';
-        const colorSchemeItem = localStorage.getItem(colorSchemeKey);
-        const supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches === true;
-
-        if (colorSchemeItem == 'dark' || colorSchemeItem === 'auto' && supportDarkMode) {
-            
-
-            document.documentElement.dataset.scheme = 'dark';
-        } else {
-            document.documentElement.dataset.scheme = 'light';
-        }
+      try {
+        var saved = localStorage.getItem('MonographScheme') || localStorage.getItem('StackColorScheme') || 'auto';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var scheme = (saved === 'dark' || (saved === 'auto' && prefersDark)) ? 'dark' : 'light';
+        document.documentElement.dataset.scheme = scheme;
+      } catch (e) {
+        document.documentElement.dataset.scheme = 'light';
+      }
     })();
-</script>
-<div class="container main-container flex on-phone--column extended"><aside class="sidebar left-sidebar sticky ">
-    <button class="hamburger hamburger--spin" type="button" id="toggle-menu" aria-label="切换菜单">
-        <span class="hamburger-box">
-            <span class="hamburger-inner"></span>
-        </span>
-    </button>
+  </script>
 
-    <header>
-        <figure class="site-avatar">
-                <a href="/">
-                    <img src="/images/avatar.png" 
-                        width="512"
-                        height="512"
-                        class="site-logo"
-                        loading="lazy"
-                        alt="Avatar">
-                </a>
-                
-            </figure>
-        
-        
-        <div class="site-meta">
-            <h1 class="site-name"><a href="/">vllbc02&#39;s blogs</a></h1>
-            <h2 class="site-description"></h2>
-        </div>
-    </header><ol class="menu" id="main-menu">
-        
-        
-        
-        <li >
-            <a href='/posts/' >
-                
-                <span>文章</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/visual-reading/' >
-                
-                <span>精读</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/categories/' >
-                
-                <span>分类</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/tags/' >
-                
-                <span>标签</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/archives/' >
-                
-                <span>归档</span>
-            </a>
-        </li>
-        
-        
-        <li >
-            <a href='/about/' >
-                
-                <span>关于</span>
-            </a>
-        </li>
-        
-        <li class="menu-bottom-section">
-            <ol class="menu">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Noto+Serif+SC:wght@600;700&display=swap"><link rel="stylesheet" href="/scss/monograph.e639e9dfa01bc3eade63300a08857e6985eba0a95953630eb8befe1ec26488ec.css" integrity="sha256-5jnp36Abw&#43;reYzAKCIV&#43;aYXroKlZU2MOuL7&#43;HsJkiOw="><link rel="stylesheet" href="/scss/custom.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.css" integrity="sha256-47DEQpj8HBSa&#43;/TImW&#43;5JCeuQeRkm5NMpJWZG3hSuFU="><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+  onload="if(window.__mgRenderMath){window.__mgRenderMath();}else{document.addEventListener('DOMContentLoaded',function(){window.__mgRenderMath&&window.__mgRenderMath();});}"></script>
+</head>
+<body class="mg-body page-single"><div class="mg-progress" id="mg-reading-progress" aria-hidden="true"></div><header class="mg-header" id="mg-header">
+  <div class="mg-header__frame">
+    <a class="mg-wordmark" href="/">
+      <span class="mg-wordmark__mark">LW</span>
+      <span class="mg-wordmark__name">Lingbo Wang</span>
+    </a>
 
-                
-                    <li id="dark-mode-toggle">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-left" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="8" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
+    <nav class="mg-nav" aria-label="主导航">
+      <a class="mg-nav__link" href="/">首页</a>
+      <a class="mg-nav__link" href="/visual-reading/">精读</a>
+      <a class="mg-nav__link is-active" href="/posts/">文章</a>
+      <a class="mg-nav__link" href="/categories/">分类</a>
+      <a class="mg-nav__link" href="/archives/">归档</a>
+      <a class="mg-nav__link" href="/about/">关于</a>
+    </nav>
 
-
-
-                        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-toggle-right" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="16" cy="12" r="2" />
-  <rect x="2" y="6" width="20" height="12" rx="6" />
-</svg>
-
-
-
-                        <span>暗色模式</span>
-                    </li>
-                
-            </ol>
-        </li>
-    </ol>
-</aside>
-
-    
-
-            <main class="main full-width">
-    <article class="main-article">
-    <header class="article-header">
-
-    <div class="article-details">
-    
-    <header class="article-category">
-        
-            
-            
-            
-            <a href="/categories/pretraining/" style="background-color: hsl(356, 60%, 84%); color: hsl(356, 60%, 15%);">
-                Pretraining
-            </a>
-        
-            
-            
-            
-            <a href="/categories/llm/" style="background-color: hsl(184, 60%, 84%); color: hsl(184, 60%, 15%);">
-                LLM
-            </a>
-        
-    </header>
-    
-
-    <div class="article-title-wrapper">
-        <h2 class="article-title">
-            <a href="/deepseek-v4-infra-4.4-%E8%AE%AD%E7%BB%83%E6%98%BE%E5%AD%98%E7%AE%A1%E7%90%86/">DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理</a>
-        </h2>
-    
-        
+    <div class="mg-header__tools">
+      <button class="mg-keycap-search" type="button" data-search-open aria-label="搜索 (⌘K)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="mg-tool-btn" type="button" id="mg-theme-toggle" title="切换深浅色" aria-label="切换深浅色">
+        <span class="mg-theme-icon mg-theme-icon--sun"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55"/></svg></span>
+        <span class="mg-theme-icon mg-theme-icon--moon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
+      </button>
+      <button class="mg-tool-btn mg-mobile-toggle" type="button" id="mg-mobile-toggle" aria-label="菜单" aria-expanded="false">
+        <span class="mg-menu-open"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span>
+        <span class="mg-menu-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+      </button>
     </div>
+  </div>
 
-    
-    
-    
-    
-    
-    
-    
-    <footer class="article-meta">
-        
-            <div class="inline-meta">
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-calendar-time" width="56" height="56" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <path d="M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4" />
-  <circle cx="18" cy="18" r="4" />
-  <path d="M15 3v4" />
-  <path d="M7 3v4" />
-  <path d="M3 11h16" />
-  <path d="M18 16.496v1.504l1 1" />
-</svg>
-                    <time class="article-time--published" datetime='2026-07-07T00:00:00Z'>2026-07-07</time>
-                
-
-                
-                    <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-clock" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z"/>
-  <circle cx="12" cy="12" r="9" />
-  <polyline points="12 7 12 12 15 15" />
-</svg>
-
-
-
-                    <time class="article-time--reading">
-                        阅读时长: 25 分钟
-                    </time>
-                
-            </div>
-        
-
-        
-
-        
-    </footer>
-    
-</div>
-
+  <div class="mg-mobile-drawer" id="mg-mobile-drawer" hidden>
+    <nav class="mg-mobile-nav" aria-label="移动端导航">
+      <a href="/" class="">首页</a>
+      <a href="/visual-reading/" class="">精读</a>
+      <a href="/posts/" class="">文章</a>
+      <a href="/categories/" class="">分类</a>
+      <a href="/archives/" class="">归档</a>
+      <a href="/about/" class="">关于</a>
+    </nav>
+  </div>
 </header>
 
-    
 
-    <section class="article-content">
-    
-    
-    <blockquote>
+  <main class="mg-main" id="main-content">
+    <div class="mg-sheet">
+  <header class="mg-article-head">
+    <div class="mg-article-head__inner"><div class="mg-article-head__meta">
+        <span class="mg-article-head__domain">
+          <i class="mg-swatch mg-swatch--accent"></i>后训练与预训练
+        </span><span class="mg-sep">·</span>
+          <time datetime="2026-07-07">2026.07.07</time></div><h1 class="mg-article-head__title" id="mg-article-title">DeepSeek V4 Infra Deep Dive 4.4: PyTorch 训练显存管理</h1><div class="mg-vr-strip">
+        <span>本篇配有单页交互式精读：<strong>DeepSeek V3 / V4 Infra</strong></span>
+        <a href="/visual-reading/deepseek-v3-v4-infra/">打开交互精读 →</a>
+      </div></div>
+  </header>
+
+  <div class="mg-article-grid mg-article-grid--with-toc">
+    <article class="mg-article-chamber"><div class="mg-prose article-content" id="mg-prose">
+        <blockquote>
 <p>来源：<a
 href="https://zhuanlan.zhihu.com/p/2052200237373118275">DeepSeekV4 Infra
 Deep Dive · 第四节 4.4: PyTorch 训练显存管理：从 Caching Allocator 到
@@ -285,7 +146,7 @@ HBM。下面四类是<strong>同一个反向需求在不同生命周期上的分
 <p>按生命周期划分，关注每一类显存什么时候分配、什么时候释放、有没有可能跨
 step
 还被保留。四类按占用从高到低排列：当前最高的那类降下来后，下一类就成为主导项。</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -320,7 +181,7 @@ step
 <td>数百 MiB ~ 1 GB（EP all-to-all + DP all-reduce）</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>下面逐类拆开。</p>
 <h3 id="恒定占用weights-gradients-optimizer-states">02.1
 恒定占用：weights / gradients / optimizer states</h3>
@@ -410,7 +271,7 @@ stream，用一点串行换回不分裂的显存池更划算。</p>
 <p>四类合计对 V4 同样成立。下表 per-GPU 数字取自 NVIDIA Megatron Core
 MoE 报告对 V3 配置的建模（报告设 256 GPU、PP4×VPP4×EP64，对标 H100 80 GB
 容量）：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -445,7 +306,7 @@ MoE 报告对 V3 配置的建模（报告设 256 GPU、PP4×VPP4×EP64，对标 
 <td>全程恒定</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>表中通信 buffer 只计 EP all-to-all + DP allreduce 预留；再加上 PP
 send/recv（点对点，非集合通信）预留，整体 ≈ 3 GB。</p>
 <p>第一行给出恒定基线 68.5 GB，只剩 11.5 GB 供动态显存使用。第二行
@@ -510,7 +371,7 @@ alt="峰值占用分解" />
 <figcaption aria-hidden="true">峰值占用分解</figcaption>
 </figure>
 <p>同一时刻的占用分解里，六项是：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -556,7 +417,7 @@ main weights+optimizer states 32.1 GB</td>
 <td><code>reserved − allocated</code> 之间的碎片余量</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>这六类与开头四类并非一一对应：Activation 在峰值处拆成层间保存的激活和
 recompute intermediate（计算峰值瞬态归入后者的重算窗口），另起 grad
 buffer 与 allocator overhead；恒定占用与通信 buffer
@@ -613,7 +474,7 @@ m_{const} = \underbrace{2N}_{\text{BF16 weights}} +
 GB。前面表里的 68.5 GB 是 Megatron 报告口径下按 V3 并行度切分后的
 per-GPU 值。</p>
 <h4 id="分片">分片</h4>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -658,7 +519,7 @@ per-GPU 值。</p>
 <td>主要削减 MoE 参数大头；dense 部分不动</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>四种切法各对应一个维度，互不争用同一维度，可以相乘：</p>
 <p><span class="math display">\[
 \text{per-GPU 恒定占用} = \frac{\text{全量}}{\prod \text{各相关并行维}}
@@ -695,7 +556,7 @@ GB，不值得为这点字节数增加复杂度。</p>
 <p>Activation 缓存是峰值的大头，V3 配置下未压缩前每卡就有 131 GB（约
 1.6× 一张 H100）。</p>
 <h4 id="recompute时间换空间">Recompute（时间换空间）</h4>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -729,7 +590,7 @@ HBM，意义变小</td>
 <td>V3/V4 这种 MoE 主导的架构里常比 full layer 更省时间</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h4 id="offload搬到-cpu-nvme">Offload（搬到 CPU / NVMe）</h4>
 <ul>
 <li><strong>Activation → CPU offload</strong>：走 PCIe Gen5 ≈ 64 GB/s
@@ -746,7 +607,7 @@ MFU 就下降——recompute 只在反向单点插入一段重算，offload
 <p>按 sequence 维切到多 rank 上。序列越长、<code>S</code>
 相关的那几项越主导，把 <code>S</code> 划分到多 rank
 是唯一随长度同步缩小数据量的方式。</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -782,7 +643,7 @@ MFU 就下降——recompute 只在反向单点插入一段重算，offload
 <td>long-context 训练目前的常见组合</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h4 id="fp8-storage">FP8 storage</h4>
 <p>把前向保存下来的中间值每元素的字节数从 16 bit 降到 8 bit。activation
 是一次性写、一次性读的量，配 scaling 和反量化即可。</p>
@@ -860,7 +721,7 @@ staging 约百 MiB 级（某配置下估算约 230 MiB）。</p>
 <p>把同一层多个参数的 gradient 合并成一次 collective。bucket
 小则小消息多、staging 总量大、带宽利用率低；bucket 大则单次 staging
 大、还要等更多 grad 准备好才发，反向关键路径等待时间长。</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -890,7 +751,7 @@ staging 约百 MiB 级（某配置下估算约 230 MiB）。</p>
 <td>DeepSpeed 风格</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h4 id="配置nccl-环境变量">配置（NCCL 环境变量）</h4>
 <ul>
 <li><code>NCCL_BUFFSIZE</code> × channel 数 = 每个 rank 预留的总
@@ -902,7 +763,7 @@ collnet / nvls 算法与协议（LL 有效带宽 50% / LL128 95% / Simple
 最高延迟也最高）</li>
 </ul>
 <h4 id="算法-拓扑">算法 / 拓扑</h4>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -939,7 +800,7 @@ collnet / nvls 算法与协议（LL 有效带宽 50% / LL128 95% / Simple
 <td>NVSwitch + NVLink SHARP</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <h4 id="复用对称内存直接写远端">复用（对称内存直接写远端）</h4>
 <ul>
 <li><strong>NVSHMEM</strong>：rank A 可直接 <code>nvshmem_put</code>
@@ -949,7 +810,7 @@ all-to-all 两侧的中转拷贝（某配置下每卡每方向 ≈ 230 MiB）</l
 </ul>
 <h3 id="对照表">05.5 对照表</h3>
 <p>「优先级」一列表示当前配置下的收益/代价排序：先动富余资源，后动紧缺资源。它会随配置变：通信已是反向关键路径瓶颈时再做恒定占用的拆分反而不划算。</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -987,7 +848,7 @@ Ulysses 主要改善负载均衡</td>
 用有界对称内存替换随跳数增长的 staging</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <figure>
 <img
 src="https://cdn.jsdelivr.net/gh/vllbc/img4blog//image/Pasted%20image%2020260707110818-3.jpg"
@@ -1065,7 +926,7 @@ class="math inline">\(p\)</span> 级流水线填满，才轮到第一个 micro-b
 的反向，同时驻留 <span class="math inline">\(p\)</span>
 份激活缓存，正好与 PP 度 <span class="math inline">\(p\)</span>
 约掉。</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -1098,7 +959,7 @@ m_v}\)</span></td>
 摊薄）</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>Korthikanti et al. 2022 (arXiv:2205.05198 §4.2.3) 给出的最优
 schedule，bubble 最小化的代价是<strong>内存压力集中在 pipeline 第一个
 stage</strong>。</p>
@@ -1112,7 +973,7 @@ class="math inline">\(2BSD\)</span>，激活缓存缩到 3.5 GiB（V3
 量级），multiplier 差异不到 1 GiB。</p>
 </blockquote>
 <h3 id="分片维度对照">06.5 分片维度对照</h3>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -1192,7 +1053,7 @@ class="math inline">\(p\)</span> 在两头约掉）</td>
 <span class="math inline">\(4BHS\)</span>（LSE，FP32）</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <hr />
 <h2 id="fa-之后-hbm-上的残留">07 FA 之后 HBM 上的残留</h2>
 <p>今天主流训练框架默认用 FlashAttention，标准 attention 那个 <span
@@ -1233,7 +1094,7 @@ recompute 把层间激活缓存降到下界后，峰值还剩多少、能不能�
 <p>按 per-GPU 视角逐项算（EP 路由波动下最重 rank 只会更吃紧），V3
 配置（<span class="math inline">\(PP=16, L=61, S=4096, B=1,
 D=7168\)</span>, BF16）下六类分量：</p>
-<div class="table-wrapper"><table>
+<table>
 <colgroup>
 <col style="width: 33%" />
 <col style="width: 33%" />
@@ -1284,7 +1145,7 @@ D]\)</span> 随 K 累加）</td>
 稳定，碎片率低</td>
 </tr>
 </tbody>
-</table></div>
+</table>
 <p>合计：</p>
 <p><span class="math display">\[
 68.5 + 3 + 3.76 + 2 + 3 + 5 \approx 85 \text{ GB}
@@ -1378,196 +1239,108 @@ Parallelism Approach</li>
 </ul></li>
 </ul>
 
-</section>
-
-
-    <footer class="article-meta article-footer">
-    
-    <section class="article-tags">
-        
-            <a href="/tags/llm/">LLM</a>
-        
-            <a href="/tags/pretraining/">Pretraining</a>
-        
-            <a href="/tags/fsdp/">FSDP</a>
-        
-            <a href="/tags/zero/">ZeRO</a>
-        
-            <a href="/tags/moe/">MoE</a>
-        
-            <a href="/tags/recompute/">Recompute</a>
-        
-            <a href="/tags/nccl/">NCCL</a>
-        
-    </section>
-
-
-    </footer>
-
-
-    
-        <link 
-                rel="stylesheet" 
-                href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI&#43;WdtXRGWt2kTvGFasHpSy3SV"crossorigin="anonymous"
-            ><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG&#43;vnGctmUb0ZY0l8"crossorigin="anonymous"
-                defer
-                >
-            </script><script 
-                src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"integrity="sha384-&#43;VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4&#43;/RRE05"crossorigin="anonymous"
-                defer
-                >
-            </script><script>
-    window.addEventListener("DOMContentLoaded", () => {
-        const elementsToRender = [".main-article", ".widget--toc"];
-
-        elementsToRender.forEach(selector => {
-            const element = document.querySelector(selector);
-            if (element) {
-                renderMathInElement(element, {
-                    delimiters: [
-                        { left: "$$", right: "$$", display: true },
-                        { left: "$", right: "$", display: false },
-                        { left: "\\(", right: "\\)", display: false },
-                        { left: "\\[", right: "\\]", display: true }
-                    ],
-                    ignoredClasses: ["gist"]
-                });
-            }
-        });
-    });
-</script>
-    
-</article>
-
-    
-
-    
-
-<aside>
-    <h2 class="section-title">相关文章</h2>
-    <div class="subsection-list">
-        <div class="article-list--tile">
-            
-                
-<article class="">
-    <a href="/ultrascale-playbook-%E7%AC%94%E8%AE%B0/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">The Ultra-Scale Playbook 学习笔记</h2>
+      </div><footer class="mg-article-foot"><div class="mg-article-foot__tags"><a href="/tags/llm/">#LLM</a><a href="/tags/pretraining/">#Pretraining</a><a href="/tags/fsdp/">#FSDP</a><a href="/tags/zero/">#ZeRO</a><a href="/tags/moe/">#MoE</a><a href="/tags/recompute/">#Recompute</a><a href="/tags/nccl/">#NCCL</a></div><nav class="mg-post-nav" aria-label="相邻文章">
+          <div class="mg-post-nav__cell"><span class="mg-post-nav__lbl">← 上一篇</span>
+              <a href="/verl-v1-%E4%B8%BB%E7%BA%BF%E9%87%8D%E6%9E%84/">verl V1 主线重构 · 给后训练工作者的三问</a></div>
+          <div class="mg-post-nav__cell mg-post-nav__cell--right"><span class="mg-post-nav__lbl">下一篇 →</span>
+              <a href="/rl%E9%9D%A2%E8%AF%95%E9%A2%982026/">RL 面试题 2026</a></div>
+        </nav></footer></article><aside class="mg-toc-chamber" aria-label="目录">
+      <div class="mg-toc-sticky">
+        <div class="mg-toc-sticky__label">目录</div>
+        <div class="mg-toc-sticky__body" id="mg-toc-desktop">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#allocated-与-reserved-的语义">01 allocated 与 reserved 的语义</a></li><li class="mg-toc-lvl-2"><a href="#四类训练显存按生命周期划分">02 四类训练显存：按生命周期划分</a></li><li class="mg-toc-lvl-3"><a href="#恒定占用weights-gradients-optimizer-states">02.1
+恒定占用：weights / gradients / optimizer states</a></li><li class="mg-toc-lvl-3"><a href="#activation前向累积反向释放">02.2
+Activation：前向累积、反向释放</a></li><li class="mg-toc-lvl-3"><a href="#单个-kernel-内的瞬态峰值">02.3 单个 kernel 内的瞬态峰值</a></li><li class="mg-toc-lvl-3"><a href="#通信-buffer集合通信的中转缓冲">02.4 通信
+buffer：集合通信的中转缓冲</a></li><li class="mg-toc-lvl-3"><a href="#通信-streamoverlap-与显存池分裂的取舍">02.5 通信 stream：overlap
+与显存池分裂的取舍</a></li><li class="mg-toc-lvl-2"><a href="#四类合计deepseek-v3-建模">03 四类合计：DeepSeek V3 建模</a></li><li class="mg-toc-lvl-3"><a href="#真实峰值不是各类最大值的简单相加">03.1
+真实峰值不是各类最大值的简单相加</a></li><li class="mg-toc-lvl-2"><a href="#memtrace-与-oom-诊断">04 MemTrace 与 OOM 诊断</a></li><li class="mg-toc-lvl-3"><a href="#怎么打-snapshot">04.1 怎么打 snapshot</a></li><li class="mg-toc-lvl-3"><a href="#案例peak-93.5-gb部分-recompute-后">04.2 案例：peak ≈ 93.5
+GB（部分 recompute 后）</a></li><li class="mg-toc-lvl-3"><a href="#oom-的两种典型情况">04.3 OOM 的两种典型情况</a></li><li class="mg-toc-lvl-3"><a href="#失效条件">04.4 失效条件</a></li><li class="mg-toc-lvl-3"><a href="#各分量能否静态估计">04.5 各分量能否静态估计</a></li><li class="mg-toc-lvl-2"><a href="#优化手段四类各自的取舍">05 优化手段：四类各自的取舍</a></li><li class="mg-toc-lvl-3"><a href="#恒定占用分片降精度offload">05.1
+恒定占用：分片、降精度、offload</a></li><li class="mg-toc-lvl-3"><a href="#activation-缓存的压缩手段">05.2 Activation 缓存的压缩手段</a></li><li class="mg-toc-lvl-3"><a href="#计算峰值瞬态的压缩">05.3 计算峰值瞬态的压缩</a></li><li class="mg-toc-lvl-3"><a href="#通信-buffer减少-staging-份数与尺寸">05.4 通信 buffer：减少
+staging 份数与尺寸</a></li><li class="mg-toc-lvl-3"><a href="#对照表">05.5 对照表</a></li><li class="mg-toc-lvl-3"><a href="#各手段的失效条件">05.6 各手段的失效条件</a></li><li class="mg-toc-lvl-2"><a href="#cpsppptp-各分片哪一段显存">06 CP/SP/PP/TP 各分片哪一段显存</a></li><li class="mg-toc-lvl-3"><a href="#想降低恒定-68.5-gb用-fsdp-zero">06.1 想降低恒定 68.5 GB：用 FSDP
+/ ZeRO</a></li><li class="mg-toc-lvl-3"><a href="#层间激活缓存靠什么分片">06.2 层间激活缓存靠什么分片</a></li><li class="mg-toc-lvl-3"><a href="#反向当前层的临时量与-kernel-数据量tp-或-fused-kernel">06.3
+反向当前层的临时量与 kernel 数据量：TP 或 fused kernel</a></li><li class="mg-toc-lvl-3"><a href="#pp-对激活缓存帮助有限">06.4 PP 对激活缓存帮助有限</a></li><li class="mg-toc-lvl-3"><a href="#分片维度对照">06.5 分片维度对照</a></li><li class="mg-toc-lvl-2"><a href="#fa-之后-hbm-上的残留">07 FA 之后 HBM 上的残留</a></li><li class="mg-toc-lvl-2"><a href="#full-recompute-之后峰值仍达-85-gb差值来自哪几项">08 Full
+Recompute 之后峰值仍达 85 GB：差值来自哪几项</a></li><li class="mg-toc-lvl-2"><a href="#hopper-blackwellpp-依赖随硬件扩容下降">09 Hopper → Blackwell：PP
+依赖随硬件扩容下降</a></li><li class="mg-toc-lvl-2"><a href="#一些个人化整理">10 一些个人化整理</a></li><li class="mg-toc-lvl-2"><a href="#参考">参考</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/arcee-trinity-large/">
-        
+      </div>
+    </aside>
 
-        <div class="article-details">
-            <h2 class="article-title">Arcee AI Trinity Large</h2>
+    <button class="mg-toc-fab" type="button" id="mg-toc-fab" aria-label="目录">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+    </button>
+    <div class="mg-toc-drawer" id="mg-toc-drawer" hidden>
+      <div class="mg-toc-drawer__backdrop" data-toc-close></div>
+      <div class="mg-toc-drawer__panel">
+        <div class="mg-toc-drawer__head">
+          <span>目录</span>
+          <button type="button" class="mg-tool-btn" data-toc-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/deepseek-v3-%E7%B3%BB%E5%88%97/">
-        
-
-        <div class="article-details">
-            <h2 class="article-title">DeepSeek V3 系列</h2>
+        <div class="mg-toc-drawer__body" id="mg-toc-mobile">
+          <nav id="TableOfContents"><ul><li class="mg-toc-lvl-2"><a href="#allocated-与-reserved-的语义">01 allocated 与 reserved 的语义</a></li><li class="mg-toc-lvl-2"><a href="#四类训练显存按生命周期划分">02 四类训练显存：按生命周期划分</a></li><li class="mg-toc-lvl-3"><a href="#恒定占用weights-gradients-optimizer-states">02.1
+恒定占用：weights / gradients / optimizer states</a></li><li class="mg-toc-lvl-3"><a href="#activation前向累积反向释放">02.2
+Activation：前向累积、反向释放</a></li><li class="mg-toc-lvl-3"><a href="#单个-kernel-内的瞬态峰值">02.3 单个 kernel 内的瞬态峰值</a></li><li class="mg-toc-lvl-3"><a href="#通信-buffer集合通信的中转缓冲">02.4 通信
+buffer：集合通信的中转缓冲</a></li><li class="mg-toc-lvl-3"><a href="#通信-streamoverlap-与显存池分裂的取舍">02.5 通信 stream：overlap
+与显存池分裂的取舍</a></li><li class="mg-toc-lvl-2"><a href="#四类合计deepseek-v3-建模">03 四类合计：DeepSeek V3 建模</a></li><li class="mg-toc-lvl-3"><a href="#真实峰值不是各类最大值的简单相加">03.1
+真实峰值不是各类最大值的简单相加</a></li><li class="mg-toc-lvl-2"><a href="#memtrace-与-oom-诊断">04 MemTrace 与 OOM 诊断</a></li><li class="mg-toc-lvl-3"><a href="#怎么打-snapshot">04.1 怎么打 snapshot</a></li><li class="mg-toc-lvl-3"><a href="#案例peak-93.5-gb部分-recompute-后">04.2 案例：peak ≈ 93.5
+GB（部分 recompute 后）</a></li><li class="mg-toc-lvl-3"><a href="#oom-的两种典型情况">04.3 OOM 的两种典型情况</a></li><li class="mg-toc-lvl-3"><a href="#失效条件">04.4 失效条件</a></li><li class="mg-toc-lvl-3"><a href="#各分量能否静态估计">04.5 各分量能否静态估计</a></li><li class="mg-toc-lvl-2"><a href="#优化手段四类各自的取舍">05 优化手段：四类各自的取舍</a></li><li class="mg-toc-lvl-3"><a href="#恒定占用分片降精度offload">05.1
+恒定占用：分片、降精度、offload</a></li><li class="mg-toc-lvl-3"><a href="#activation-缓存的压缩手段">05.2 Activation 缓存的压缩手段</a></li><li class="mg-toc-lvl-3"><a href="#计算峰值瞬态的压缩">05.3 计算峰值瞬态的压缩</a></li><li class="mg-toc-lvl-3"><a href="#通信-buffer减少-staging-份数与尺寸">05.4 通信 buffer：减少
+staging 份数与尺寸</a></li><li class="mg-toc-lvl-3"><a href="#对照表">05.5 对照表</a></li><li class="mg-toc-lvl-3"><a href="#各手段的失效条件">05.6 各手段的失效条件</a></li><li class="mg-toc-lvl-2"><a href="#cpsppptp-各分片哪一段显存">06 CP/SP/PP/TP 各分片哪一段显存</a></li><li class="mg-toc-lvl-3"><a href="#想降低恒定-68.5-gb用-fsdp-zero">06.1 想降低恒定 68.5 GB：用 FSDP
+/ ZeRO</a></li><li class="mg-toc-lvl-3"><a href="#层间激活缓存靠什么分片">06.2 层间激活缓存靠什么分片</a></li><li class="mg-toc-lvl-3"><a href="#反向当前层的临时量与-kernel-数据量tp-或-fused-kernel">06.3
+反向当前层的临时量与 kernel 数据量：TP 或 fused kernel</a></li><li class="mg-toc-lvl-3"><a href="#pp-对激活缓存帮助有限">06.4 PP 对激活缓存帮助有限</a></li><li class="mg-toc-lvl-3"><a href="#分片维度对照">06.5 分片维度对照</a></li><li class="mg-toc-lvl-2"><a href="#fa-之后-hbm-上的残留">07 FA 之后 HBM 上的残留</a></li><li class="mg-toc-lvl-2"><a href="#full-recompute-之后峰值仍达-85-gb差值来自哪几项">08 Full
+Recompute 之后峰值仍达 85 GB：差值来自哪几项</a></li><li class="mg-toc-lvl-2"><a href="#hopper-blackwellpp-依赖随硬件扩容下降">09 Hopper → Blackwell：PP
+依赖随硬件扩容下降</a></li><li class="mg-toc-lvl-2"><a href="#一些个人化整理">10 一些个人化整理</a></li><li class="mg-toc-lvl-2"><a href="#参考">参考</a></li></ul></nav>
         </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/glm-%E7%B3%BB%E5%88%97/">
-        
+      </div>
+    </div></div>
+</div>
 
-        <div class="article-details">
-            <h2 class="article-title">GLM 系列（GLM-4.5 / GLM-5）</h2>
-        </div>
-    </a>
-</article>
-            
-                
-<article class="">
-    <a href="/gpt-oss/">
-        
+  </main>
 
-        <div class="article-details">
-            <h2 class="article-title">GPT-OSS（OpenAI 的开源模型）</h2>
-        </div>
-    </a>
-</article>
-            
-        </div>
-    </div>
-</aside>
-
-
-    
-        
-
-
-    
-
-    <footer class="site-footer">
-    <section class="copyright">
-        &copy; 
-        
-            2020 - 
-        
-        2026 vllbc02&#39;s blogs
-    </section>
-    
-    <section class="powerby">
-        使用 <a href="https://gohugo.io/" target="_blank" rel="noopener">Hugo</a> 构建 <br />
-        主题 <b><a href="https://github.com/CaiJimmy/hugo-theme-stack" target="_blank" rel="noopener" data-version="4.0.3">Stack</a></b> 由 <a href="https://jimmycai.com" target="_blank" rel="noopener">Jimmy</a> 设计
-    </section>
+  <footer class="mg-footer">
+  <div class="mg-footer__frame">
+    <span>© 2020–2026 Lingbo Wang</span>
+    <nav class="mg-footer__nav" aria-label="页脚链接">
+      <a href="https://vllbc.top" target="_blank" rel="noopener">vllbc.top ↗</a>
+      <a href="https://github.com/vllbc" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/index.xml">RSS</a>
+    </nav>
+  </div>
 </footer>
 
+  <div class="mg-cmdk" id="mg-search-modal" hidden role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="mg-cmdk__backdrop" data-search-close></div>
+  <div class="mg-cmdk__panel">
+    <div class="mg-cmdk__input-row">
+      <span class="mg-cmdk__icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input
+        type="search"
+        id="mg-cmdk-input"
+        class="mg-cmdk__input"
+        placeholder="搜索标题、关键词或标签…"
+        autocomplete="off"
+        spellcheck="false">
+      <button type="button" class="mg-cmdk__esc" data-search-close>Esc</button>
+    </div>
 
-    
+    <div class="mg-cmdk__filters" id="mg-cmdk-filters">
+      <button type="button" class="mg-tab-btn is-active" data-kind="all">全部</button>
+      <button type="button" class="mg-tab-btn" data-kind="viz">精读</button>
+      <button type="button" class="mg-tab-btn" data-kind="paper">论文</button>
+      <button type="button" class="mg-tab-btn" data-kind="note">笔记</button>
+    </div>
 
-
-
-<script type="module">
-    import gallery from '\/ts\/gallery.js';
-
-    const articleContent = document.querySelector('.article-content');
-    const shouldLoad = articleContent && (articleContent.querySelectorAll('figure').length > 0 || articleContent.querySelectorAll('img.gallery-image').length > 0);
-    
-    if (shouldLoad) {
-        gallery(articleContent);
-
-        const PhotoSwipeLightbox = (await import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe-lightbox.esm.min.js")).default;
-        const styleHref = "https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.css";
-
-        const styleTag = document.createElement('link');
-        styleTag.rel = 'stylesheet';
-        styleTag.href = styleHref;
-        document.head.appendChild(styleTag);
-
-        const lightbox = new PhotoSwipeLightbox({
-            gallerySelector: '.article-content',
-            childSelector: 'figure a.image-link',
-            pswpModule: () => import("https:\/\/cdn.jsdelivr.net\/npm\/photoswipe@5.4.4\/dist\/photoswipe.esm.min.js")
-        });
-        lightbox.init();
-    }
-</script>
-
-    
-
-            </main>
-        </div>
-        
-<script type="text/javascript" src="/ts/main.f856840516f7c2ad1769a8f5937e3d08d6cb386e2cd2dd025ae696e0ff207958.js" defer></script>
+    <div class="mg-cmdk__results" id="mg-cmdk-results"></div>
+  </div>
+</div>
 
 
-    </body>
+  <div class="mg-lightbox" id="mg-lightbox" hidden aria-modal="true" role="dialog">
+    <button class="mg-lightbox__close" type="button" aria-label="关闭大图">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <img class="mg-lightbox__img" id="mg-lightbox-img" alt="">
+    <div class="mg-lightbox__cap" id="mg-lightbox-cap"></div>
+  </div><script defer src="/js/monograph.min.4072a873933f82359296b5a6a4cffe77753448266d8677dce611eebca901d693.js" integrity="sha256-QHKoc5M/gjWSlrWmpM/&#43;d3U0SCZthnfc5hHuvKkB1pM="></script></body>
 </html>
